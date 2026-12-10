@@ -39,7 +39,7 @@ The values are in Signal K's SI units. Each value is published as a plain
 number string to:
 
 ```
-W/signalk/<MMSI>/vessels/self/propulsion/main/<value>
+W/signalk/<systemId>/vessels/self/propulsion/main/<value>
 ```
 
 for example `W/signalk/123456789/vessels/self/propulsion/main/coolantTemperature`.
@@ -57,15 +57,17 @@ displays go back to idle.
 
 ### Gateway status
 
-`W/signalk/<MMSI>/gateway/status` is retained and reads `online` while the gateway
+`W/signalk/<systemId>/gateway/status` is retained and reads `online` while the gateway
 is connected. It is set as the MQTT Last Will, so the broker changes it to
-`offline` if the gateway loses power or drops off the network.
+`offline` if the gateway loses power or drops off the network. The bridge ignores
+this topic (it isn't a Signal K path), so it doesn't reach Signal K; watch it with
+`mosquitto_sub` or a dashboard.
 
 ### Clearing old retained values
 
 Earlier versions of the sketch retained every value, so a broker may still hold a
 stale RPM, temperature or voltage. Clear them once by publishing an empty retained
-message to each topic (replace the MMSI and broker address):
+message to each topic (replace the system id and broker address):
 
 ```sh
 for v in revolutions coolantTemperature alternatorVoltage; do
@@ -73,7 +75,29 @@ for v in revolutions coolantTemperature alternatorVoltage; do
 done
 ```
 
-Your MQTT-to-Signal K bridge must be set up to accept this topic layout.
+### Signal K side: signalk-mqtt-bridge
+
+The topics are written for the
+[signalk-mqtt-bridge](https://github.com/iuriaranda/signalk-mqtt-bridge) Signal K
+server plugin. It subscribes to `W/signalk/<systemId>/#` on the same broker and
+turns each message into a Signal K delta: `vessels/self` becomes your own vessel,
+the rest of the topic becomes the path, and the payload is read as a number.
+
+`<systemId>` must match the bridge's own id exactly, or it ignores the messages:
+
+- If an **MMSI** is set in the Signal K server's vessel settings, the id is the
+  MMSI (for example `123456789`). The MMSI takes priority over the UUID.
+- Otherwise it is the last part of the server's UUID, for example `4881db477e55`
+  from `urn:mrn:signalk:uuid:2bb1928e-3118-415e-b242-4881db477e55`.
+
+The bridge's plugin settings page shows the id it is using. You can also read it
+from the broker, as the bridge publishes it when it connects:
+
+```sh
+mosquitto_sub -h 192.168.0.1 -v -t 'N/signalk/+/system/Serial'
+```
+
+Set `signalkSystemId` in the sketch to that value.
 
 ---
 
@@ -210,7 +234,7 @@ Everything else is a constant at the top of `VP-CanBus-MQTT-Interface.ino`:
 | Constant | Meaning |
 |---|---|
 | `mqtt_broker`, `mqtt_port` | MQTT broker (often the Signal K server) |
-| `mmsi` | Your vessel's MMSI, used in the topic |
+| `signalkSystemId` | The bridge's system id, normally your MMSI. See [Signal K side](#signal-k-side-signalk-mqtt-bridge). |
 | `CAN_BITRATE`, `MCP_CRYSTAL` | Bus speed and MCP2515 crystal. See below. |
 
 ### CAN bit rate and crystal
