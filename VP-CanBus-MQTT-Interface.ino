@@ -76,10 +76,29 @@ const uint32_t watchdogTimeoutMs = 10000;        // Reboot if loop() stops runni
 #define MCP_CRYSTAL      MCP_16MHZ     // MCP_8MHZ or MCP_16MHZ
 #define MCP_CRYSTAL_NAME "16 MHz"
 
-#define CAN0_INT 17                            
-MCP_CAN CAN0(5); 
+constexpr uint8_t CAN0_INT = 17;  // MCP2515 INT pin
+MCP_CAN CAN0(5);                  // MCP2515 CS pin
 
-const char Description[] = "Description: Volvo Penta->N2K interface. Read J1939 data from VP canbus, \nconvert it and send it to a SignalK server.\n\n";
+// Serial debug output: 1 prints decoded values (each at most once a second) and
+// every MQTT publish; 0 prints only start-up, connection and error messages.
+#define DEBUG 1
+
+#if DEBUG
+#define debugPrintf(...) Serial.printf(__VA_ARGS__)
+// Print at most once every ms milliseconds from this call site.
+#define debugPrintfEvery(ms, ...) do {                         \
+    static uint32_t lastDebugMs = 0;                           \
+    uint32_t debugNow = millis();                              \
+    if (lastDebugMs == 0 || debugNow - lastDebugMs >= (ms)) {  \
+      lastDebugMs = debugNow;                                  \
+      Serial.printf(__VA_ARGS__);                              \
+    }                                                          \
+  } while (0)
+#else
+#define debugPrintf(...) do {} while (0)
+#define debugPrintfEvery(ms, ...) do {} while (0)
+#endif
+
 // Topics follow the signalk-mqtt-bridge plugin (https://github.com/iuriaranda/signalk-mqtt-bridge):
 //   W/signalk/<systemId>/vessels/self/<path>   with a plain number as the payload.
 // "W/" means "write a delta to Signal K". The bridge ignores any message whose
@@ -95,9 +114,9 @@ const char alternatorVoltageTopic[] = "/vessels/self/propulsion/main/alternatorV
 const char statusTopic[] = "/gateway/status"; // Retained "online"/"offline"; "offline" is the MQTT Last Will
 const char revolutionsTopic[] = "/vessels/self/propulsion/main/revolutions"; // MQTT topic for Revolutions (Hz)
 
-#define celsiusToKelvin 273.15  // Constant to convert Celsius to Kelvin, if needed in future calculations
-#define hoursToSeconds 3600  // Constant to convert hours to seconds, if needed in future calculations
-#define rpmToHz 1.0/60.0  // Constant to convert RPM to Hz, if needed in future calculations
+constexpr double celsiusToKelvin = 273.15;   // Add to degC to get K
+constexpr double hoursToSeconds  = 3600.0;   // Multiply hours by this to get seconds
+constexpr double rpmToHz         = 1.0 / 60.0;  // Multiply RPM by this to get Hz
 
 // Latest decoded engine values. Each CAN frame arrives in its own call to loop(),
 // so this must live outside loop() to keep values between frames.
@@ -119,7 +138,7 @@ struct PublishSlot {
   uint32_t lastPublishedMs;  // millis() of the last publish (0 = never)
 };
 
-PublishSlot rpmSlot     = { revolutionsTopic,        1000, 2, false, 0 };
+PublishSlot rpmSlot     = { revolutionsTopic,        1000, 3, false, 0 };  // 3 decimals: 0.001 Hz = 0.06 rpm
 PublishSlot coolantSlot = { coolantTemperatureTopic, 2000, 1, false, 0 };
 PublishSlot voltSlot    = { alternatorVoltageTopic,  2000, 2, false, 0 };
 PublishSlot hoursSlot   = { runTimeTopic,           60000, 0, true,  0 };
@@ -231,7 +250,7 @@ void publishValue(const char *leaf, double v, uint8_t decimals, bool retain) {
   snprintf(topic, sizeof(topic), "%s%s%s", mqttPrefix, signalkSystemId, leaf);
   snprintf(payload, sizeof(payload), "%.*f", decimals, v);
   if (client.publish(topic, payload, retain))
-    Serial.printf("MQTT %s = %s\n", leaf, payload);
+    debugPrintf("MQTT %s = %s\n", leaf, payload);
   else
     Serial.printf("MQTT publish failed: %s (state=%d)\n", topic, client.state());
 }
@@ -312,14 +331,12 @@ void loop()
   mqttEnsureConnected();          // (Re)connect to the broker if needed, without blocking
   client.loop();                  // Service the MQTT connection (keep-alives, incoming packets)
 
-  if ( Serial.available())      // Dummy to empty input buffer to avoid board to stuck with e.g. NMEA Reader
-    Serial.read();
-
   if(!digitalRead(CAN0_INT))                  // If CAN0_INT pin is low, read receive buffer
   {
-    CAN0.readMsgBuf(&PGN, &len, Data);        // Read data: len = data length, buf = data byte(s)
-
-    PGN = (PGN>>8)&0xFFFF;                    // get the PGN
+    if (CAN0.readMsgBuf(&PGN, &len, Data) != CAN_OK)   // Read data: len = data length, buf = data byte(s)
+      PGN = 0;                                // No frame after all: match no case below
+    else
+      PGN = (PGN>>8)&0xFFFF;                  // get the PGN
     uint32_t now = millis();
 
     switch(PGN)
@@ -329,7 +346,7 @@ void loop()
                   if (!valid16(raw)) break;
                   engine.rpmHz = raw / 8.0 * rpmToHz;                         // get revolutions, convert RPM to Hz
                   engine.lastRpmMs = now;
-                  Serial.printf("Revolutions (Hz): %.2f\n", engine.rpmHz);
+                  debugPrintfEvery(1000, "Revolutions (Hz): %.3f\n", engine.rpmHz);
                   break;
                   }
       case 65253: {
@@ -340,13 +357,13 @@ void loop()
                   double engineHours = raw * 0.05;                            // get engine hours
                   engine.runTimeS = engineHours * hoursToSeconds;             // convert engine hours to seconds
                   engine.lastHoursMs = now;
-                  Serial.printf("Engine Hours: %.2f\n", engineHours);
+                  debugPrintfEvery(1000, "Engine Hours: %.2f\n", engineHours);
                   break;
                   }
       case 65262: if (!valid8(Data[0])) break;                                // SPN 110 Coolant Temperature, 1 degC/bit, -40 offset
                   engine.coolantK = Data[0] - 40 + celsiusToKelvin;           // get coolant temperature
                   engine.lastCoolantMs = now;
-                  Serial.printf("Coolant Temperature: %.2f\n", engine.coolantK);
+                  debugPrintfEvery(1000, "Coolant Temperature: %.2f\n", engine.coolantK);
                   break;
       case 65271: {
                   // VEP1 holds three voltages, each 2 bytes at 0.05 V/bit:
@@ -355,13 +372,15 @@ void loop()
                   //   bytes 7-8 SPN 158 keyswitch battery potential             (logged only)
                   // Not every MDI fills in all three; invalid ones are logged as n/a.
                   uint16_t rawAlt = Data[2] | Data[3] << 8;
+#if DEBUG
                   uint16_t rawBat = Data[4] | Data[5] << 8;
                   uint16_t rawKey = Data[6] | Data[7] << 8;
                   char alt[8], bat[8], key[8];
                   formatVolts(alt, sizeof(alt), rawAlt);
                   formatVolts(bat, sizeof(bat), rawBat);
                   formatVolts(key, sizeof(key), rawKey);
-                  Serial.printf("Voltages: alternator %s  battery %s  keyswitch %s\n", alt, bat, key);
+                  debugPrintfEvery(1000, "Voltages: alternator %s  battery %s  keyswitch %s\n", alt, bat, key);
+#endif
                   if (!valid16(rawAlt)) break;
                   engine.alternatorV = rawAlt / 20.0;                         // get alternator voltage
                   engine.lastAltMs = now;

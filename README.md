@@ -236,6 +236,7 @@ Everything else is a constant at the top of `VP-CanBus-MQTT-Interface.ino`:
 | `mqtt_broker`, `mqtt_port` | MQTT broker (often the Signal K server) |
 | `signalkSystemId` | The bridge's system id, normally your MMSI. See [Signal K side](#signal-k-side-signalk-mqtt-bridge). |
 | `CAN_BITRATE`, `MCP_CRYSTAL` | Bus speed and MCP2515 crystal. See below. |
+| `DEBUG` | `1` (default) prints decoded values on Serial, each at most once a second, and every MQTT publish. `0` prints only start-up, connection and error messages. |
 
 ### CAN bit rate and crystal
 
