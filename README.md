@@ -62,6 +62,12 @@ and no SPI wiring.
 
 See [AUDIT.md § Platform recommendation](AUDIT.md#platform-recommendation) for the reasoning.
 
+> **Why a transceiver when the gateway only listens?** The CAN controller (TWAI or
+> MCP2515) works with logic-level TX/RX signals. The transceiver converts the
+> differential CAN-H/CAN-L bus into the logic-level RX signal, so it's needed to
+> *receive* as well as to send. Listen-only mode just stops the controller driving TX.
+> Unlike Buhhe's N2K version, there is no second transceiver: the output goes over Wi-Fi.
+
 ### Current sketch: ESP32 + MCP2515 module
 
 The sketch as written uses an external MCP2515 SPI CAN controller (the common
