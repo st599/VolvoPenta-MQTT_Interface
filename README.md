@@ -36,13 +36,42 @@ PGN 65271 also carries battery potential (SPN 168) and keyswitch battery potenti
 yet: not every Volvo Penta MDI fills in all three, so check the Serial output first.
 
 The values are in Signal K's SI units. Each value is published as a plain
-number string, with the MQTT retain flag set, to:
+number string to:
 
 ```
 W/signalk/<MMSI>/vessels/self/propulsion/main/<value>
 ```
 
 for example `W/signalk/123456789/vessels/self/propulsion/main/coolantTemperature`.
+
+| Value | Published every | Retained |
+|---|---|---|
+| `revolutions` | 1 s | No |
+| `coolantTemperature` | 2 s | No |
+| `alternatorVoltage` | 2 s | No |
+| `runTime` | 60 s | Yes, so the hours are still there with the engine off |
+
+A value is only published while its CAN message keeps arriving (within the last
+3 s). When engine speed stops arriving, `revolutions` is published as `0` once so
+displays go back to idle.
+
+### Gateway status
+
+`W/signalk/<MMSI>/gateway/status` is retained and reads `online` while the gateway
+is connected. It is set as the MQTT Last Will, so the broker changes it to
+`offline` if the gateway loses power or drops off the network.
+
+### Clearing old retained values
+
+Earlier versions of the sketch retained every value, so a broker may still hold a
+stale RPM, temperature or voltage. Clear them once by publishing an empty retained
+message to each topic (replace the MMSI and broker address):
+
+```sh
+for v in revolutions coolantTemperature alternatorVoltage; do
+  mosquitto_pub -h 192.168.0.1 -r -n -t "W/signalk/123456789/vessels/self/propulsion/main/$v"
+done
+```
 
 Your MQTT-to-Signal K bridge must be set up to accept this topic layout.
 
