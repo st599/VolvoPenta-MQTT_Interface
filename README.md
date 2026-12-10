@@ -187,15 +187,28 @@ interface side; remove or disable the one fitted to your transceiver module.
 | MCP_CAN | [coryjfowler/MCP_CAN_lib](https://github.com/coryjfowler/MCP_CAN_lib) |
 | PubSubClient | Library Manager → *PubSubClient* by Nick O'Leary |
 
-`SPI`, `WiFi` and `Preferences` are part of the ESP32 core.
+`SPI` and `WiFi` are part of the ESP32 core.
 
 ### Configuration
 
-Edit the constants at the top of `VP-CanBus-MQTT-Interface.ino`:
+Credentials go in `secrets.h`, which is git-ignored so it is never committed.
+Copy the example and fill it in:
+
+```sh
+cp secrets.example.h secrets.h
+```
+
+| In `secrets.h` | Meaning |
+|---|---|
+| `WIFI_SSID`, `WIFI_PASSWORD` | Wi-Fi network |
+| `MQTT_USER`, `MQTT_PASSWORD` | MQTT login. Leave both `""` if the broker allows anonymous clients. |
+
+The sketch won't compile without `secrets.h`, and says so.
+
+Everything else is a constant at the top of `VP-CanBus-MQTT-Interface.ino`:
 
 | Constant | Meaning |
 |---|---|
-| `ssid`, `password` | Wi-Fi network |
 | `mqtt_broker`, `mqtt_port` | MQTT broker (often the Signal K server) |
 | `mmsi` | Your vessel's MMSI, used in the topic |
 | `CAN_BITRATE`, `MCP_CRYSTAL` | Bus speed and MCP2515 crystal. See below. |
@@ -215,8 +228,6 @@ project. On a module with an **8 MHz** crystal that setting actually runs at
 Update the `*_NAME` strings to match. Both settings are printed on Serial at
 start-up. To confirm the real bus speed, measure one bit with a scope or CAN
 analyser: **4 µs = 250 kbit/s**, 2 µs = 500 kbit/s. This is tracked in issue #5.
-
-Don't commit real Wi-Fi credentials to a public repository.
 
 ### Build and flash
 

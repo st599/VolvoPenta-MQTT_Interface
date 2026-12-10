@@ -34,7 +34,6 @@
 //   SYSTEM IMPORTS
 //
 #include <Arduino.h>
-#include <Preferences.h>
 #include <mcp_can.h>
 #include <SPI.h>
 #include <WiFi.h>
@@ -44,12 +43,19 @@
 //
 //  AUTHOR IMPORTS
 //
+#if __has_include("secrets.h")
+#include "secrets.h"              // Wi-Fi and MQTT credentials, not committed
+#else
+#error "secrets.h not found: copy secrets.example.h to secrets.h and fill in your Wi-Fi and MQTT details"
+#endif
 
 //
 //  GLOBAL CONSTANTS
 //
-const char *ssid = "xxxxx"; // Enter your WiFi name
-const char *password = "xxxxx";  // Enter WiFi password
+const char *ssid = WIFI_SSID;           // Set in secrets.h
+const char *password = WIFI_PASSWORD;   // Set in secrets.h
+const char *mqtt_user = MQTT_USER;      // Set in secrets.h; "" for an anonymous broker
+const char *mqtt_pass = MQTT_PASSWORD;  // Set in secrets.h
 const char *mqtt_broker = "192.168.0.1";  // MQTT broker address (e.g., IP address or hostname of the SignalK server)
 const int mqtt_port = 1883; // MQTT broker port (default is 1883 for non-secure connections)
 WiFiClient espClient; // Create a WiFi client for MQTT communication
@@ -200,7 +206,9 @@ bool mqttEnsureConnected() {
 
   Serial.printf("Connecting to MQTT broker %s:%d as %s... ", mqtt_broker, mqtt_port, mqttClientId);
   // Last Will: if the gateway drops off without disconnecting, the broker sets status to "offline".
-  if (client.connect(mqttClientId, NULL, NULL, mqttStatusTopic, 1, true, "offline")) {
+  const char *user = mqtt_user[0] ? mqtt_user : NULL;   // NULL = connect without a login
+  const char *pass = mqtt_user[0] ? mqtt_pass : NULL;
+  if (client.connect(mqttClientId, user, pass, mqttStatusTopic, 1, true, "offline")) {
     Serial.println("connected");
     client.publish(mqttStatusTopic, "online", true);
     return true;
