@@ -108,6 +108,13 @@ PublishSlot hoursSlot   = { runTimeTopic,           60000, 0, 0 };
 //
 //   FUNCTION DEFINITIONS
 //
+
+// J1939-71 validity: raw values above these limits mean 'not available' (0xFF..)
+// or 'error' (0xFE..) and must not be used as readings.
+inline bool valid8 (uint8_t  v) { return v <= 0xFA; }
+inline bool valid16(uint16_t v) { return v <= 0xFAFF; }
+inline bool valid32(uint32_t v) { return v <= 0xFAFFFFFF; }
+
 void setup_wifi() {
   delay(10);
   // We start by connecting to a WiFi network
@@ -239,30 +246,38 @@ void loop()
 
     switch(PGN)
     {
-      case 61444: engine.rpmHz = (Data[4] * 256.0 + Data[3]) / 8.0 * rpmToHz;   // get revolutions, convert RPM to Hz
+      case 61444: {
+                  uint16_t raw = Data[3] | Data[4] << 8;                      // SPN 190 Engine Speed, 0.125 rpm/bit
+                  if (!valid16(raw)) break;
+                  engine.rpmHz = raw / 8.0 * rpmToHz;                         // get revolutions, convert RPM to Hz
                   engine.lastRpmMs = now;
                   Serial.printf("Revolutions (Hz): %.2f\n", engine.rpmHz);
                   break;
+                  }
       case 65253: {
                   // SPN 247 Total Engine Hours: 4 bytes, little-endian, 0.05 h/bit.
-                  // Raw values above 0xFAFFFFFF mean 'not available' or 'error' (see #7).
                   uint32_t raw = (uint32_t)Data[0]       | (uint32_t)Data[1] << 8 |
                                  (uint32_t)Data[2] << 16 | (uint32_t)Data[3] << 24;
-                  if (raw > 0xFAFFFFFF) break;
+                  if (!valid32(raw)) break;
                   double engineHours = raw * 0.05;                            // get engine hours
                   engine.runTimeS = engineHours * hoursToSeconds;             // convert engine hours to seconds
                   engine.lastHoursMs = now;
                   Serial.printf("Engine Hours: %.2f\n", engineHours);
                   break;
                   }
-      case 65262: engine.coolantK = Data[0] - 40 + celsiusToKelvin;           // get coolant temperature
+      case 65262: if (!valid8(Data[0])) break;                                // SPN 110 Coolant Temperature, 1 degC/bit, -40 offset
+                  engine.coolantK = Data[0] - 40 + celsiusToKelvin;           // get coolant temperature
                   engine.lastCoolantMs = now;
                   Serial.printf("Coolant Temperature: %.2f\n", engine.coolantK);
                   break;
-      case 65271: engine.voltage = (Data[7] * 256.0 + Data[6]) / 20.0;        // get alternator voltage
+      case 65271: {
+                  uint16_t raw = Data[6] | Data[7] << 8;                      // SPN 158, 0.05 V/bit (see #8)
+                  if (!valid16(raw)) break;
+                  engine.voltage = raw / 20.0;                                // get alternator voltage
                   engine.lastVoltMs = now;
                   Serial.printf("Alternator Voltage: %.2f\n", engine.voltage);
                   break;
+                  }
     }
   }
 
