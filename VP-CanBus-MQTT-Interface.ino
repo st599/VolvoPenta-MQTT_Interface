@@ -244,7 +244,12 @@ void loop()
                   Serial.printf("Revolutions (Hz): %.2f\n", engine.rpmHz);
                   break;
       case 65253: {
-                  double engineHours = (Data[0] + Data[1] * 256)/20;          // get engine hours
+                  // SPN 247 Total Engine Hours: 4 bytes, little-endian, 0.05 h/bit.
+                  // Raw values above 0xFAFFFFFF mean 'not available' or 'error' (see #7).
+                  uint32_t raw = (uint32_t)Data[0]       | (uint32_t)Data[1] << 8 |
+                                 (uint32_t)Data[2] << 16 | (uint32_t)Data[3] << 24;
+                  if (raw > 0xFAFFFFFF) break;
+                  double engineHours = raw * 0.05;                            // get engine hours
                   engine.runTimeS = engineHours * hoursToSeconds;             // convert engine hours to seconds
                   engine.lastHoursMs = now;
                   Serial.printf("Engine Hours: %.2f\n", engineHours);
