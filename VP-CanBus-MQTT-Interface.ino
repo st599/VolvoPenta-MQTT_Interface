@@ -72,6 +72,16 @@ const char revolutionsTopic[] = "/vessels/self/propulsion/main/revolutions"; // 
 #define hoursToSeconds 3600  // Constant to convert hours to seconds, if needed in future calculations
 #define rpmToHz 1.0/60.0  // Constant to convert RPM to Hz, if needed in future calculations
 
+// Latest decoded engine values. Each CAN frame arrives in its own call to loop(),
+// so this must live outside loop() to keep values between frames.
+// last*Ms is the millis() time the value was last decoded (0 = never).
+struct EngineState {
+  float rpmHz;     uint32_t lastRpmMs;
+  double runTimeS; uint32_t lastHoursMs;
+  float coolantK;  uint32_t lastCoolantMs;
+  float voltage;   uint32_t lastVoltMs;
+} engine;
+
 //
 //   FUNCTION DEFINITIONS
 //
@@ -165,7 +175,6 @@ void loop()
   long unsigned int PGN;
   unsigned char len = 0;
   unsigned char Data[16];
-  double EngineHours, CoolantTemperature, AlternatorVoltage, RPM, Revolutions_Hz, EngineSeconds;
   static int SendSTAT;
 
   mqttEnsureConnected();          // (Re)connect to the broker if needed, without blocking
@@ -179,46 +188,51 @@ void loop()
     CAN0.readMsgBuf(&PGN, &len, Data);        // Read data: len = data length, buf = data byte(s)
 
     PGN = (PGN>>8)&0xFFFF;                    // get the PGN
+    uint32_t now = millis();
 
     switch(PGN)
     {
-      case 61444: RPM = (Data[4] * 256.0 + Data[3] ) / 8.0;               // get revolutions
-                  Revolutions_Hz = RPM * rpmToHz;                         // convert RPM to Hz
-                  Serial.printf("Revolutions (Hz): %.2f\n", Revolutions_Hz);
+      case 61444: engine.rpmHz = (Data[4] * 256.0 + Data[3]) / 8.0 * rpmToHz;   // get revolutions, convert RPM to Hz
+                  engine.lastRpmMs = now;
+                  Serial.printf("Revolutions (Hz): %.2f\n", engine.rpmHz);
                   break;
-      case 65253: EngineHours = (Data[0] + Data[1] * 256)/20;             // get engine hours
-                  EngineSeconds = EngineHours * hoursToSeconds;           // convert engine hours to seconds
-                  SendSTAT |= 1;                                          // set status 'engine hours value is available'
-                  Serial.printf("Engine Hours: %.2f\n", EngineHours);
+      case 65253: {
+                  double engineHours = (Data[0] + Data[1] * 256)/20;          // get engine hours
+                  engine.runTimeS = engineHours * hoursToSeconds;             // convert engine hours to seconds
+                  engine.lastHoursMs = now;
+                  SendSTAT |= 1;                                              // set status 'engine hours value is available'
+                  Serial.printf("Engine Hours: %.2f\n", engineHours);
                   break;
-      case 65262: CoolantTemperature = Data[0] - 40 + celsiusToKelvin;    // get coolant temperature
-                  SendSTAT |= 2;                                          // set status 'coolant temperature value is available'
-                  Serial.printf("Coolant Temperature: %.2f\n", CoolantTemperature);
+                  }
+      case 65262: engine.coolantK = Data[0] - 40 + celsiusToKelvin;           // get coolant temperature
+                  engine.lastCoolantMs = now;
+                  SendSTAT |= 2;                                              // set status 'coolant temperature value is available'
+                  Serial.printf("Coolant Temperature: %.2f\n", engine.coolantK);
                   break;
-      case 65271: AlternatorVoltage = (Data[7] * 256.0 + Data[6]) / 20.0; // get alternator voltage
-                  SendSTAT |= 4;                                          // set status 'alternator voltage value is available'
-                  Serial.printf("Alternator Voltage: %.2f\n", AlternatorVoltage);
+      case 65271: engine.voltage = (Data[7] * 256.0 + Data[6]) / 20.0;        // get alternator voltage
+                  engine.lastVoltMs = now;
+                  SendSTAT |= 4;                                              // set status 'alternator voltage value is available'
+                  Serial.printf("Alternator Voltage: %.2f\n", engine.voltage);
                   break;
     }
 
     if ( SendSTAT == 0x07 )   // are the three values available
     {
-      Serial.printf("Battery: %.2f V  Hours: %.2f  Temperature: %.2f K  Revolutions: %.2f (Hz)\n", AlternatorVoltage, EngineHours, CoolantTemperature, Revolutions_Hz);
+      Serial.printf("Battery: %.2f V  Hours: %.2f  Temperature: %.2f K  Revolutions: %.2f (Hz)\n",
+                    engine.voltage, engine.runTimeS / hoursToSeconds, engine.coolantK, engine.rpmHz);
       char str[256];
       strcpy(str, mqttPrefix);
       strcat(str, mmsi);  
       strcat(str, runTimeTopic);
-      mqttPublish(str, EngineSeconds);         // Publish engine seconds to MQTT topic
+      mqttPublish(str, engine.runTimeS);       // Publish engine seconds to MQTT topic
       strcpy(str, mqttPrefix);
       strcat(str, mmsi);
       strcat(str, coolantTemperatureTopic);
-      mqttPublish(str, CoolantTemperature);    // Publish coolant temperature to MQTT topic
+      mqttPublish(str, engine.coolantK);       // Publish coolant temperature to MQTT topic
       strcpy(str, mqttPrefix);
       strcat(str, mmsi);
       strcat(str, revolutionsTopic);
-      mqttPublish(str, Revolutions_Hz);        // Publish revolutions to MQTT topic
-      strcpy(str, ""); 
-      CoolantTemperature = AlternatorVoltage = EngineHours = Revolutions_Hz = EngineSeconds = 0.0; 
+      mqttPublish(str, engine.rpmHz);          // Publish revolutions to MQTT topic
       SendSTAT = 0;
     }
   }
