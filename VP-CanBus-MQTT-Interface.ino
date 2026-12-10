@@ -85,10 +85,10 @@ const char revolutionsTopic[] = "/vessels/self/propulsion/main/revolutions"; // 
 // so this must live outside loop() to keep values between frames.
 // last*Ms is the millis() time the value was last decoded (0 = never).
 struct EngineState {
-  float rpmHz;     uint32_t lastRpmMs;
-  double runTimeS; uint32_t lastHoursMs;
-  float coolantK;  uint32_t lastCoolantMs;
-  float voltage;   uint32_t lastVoltMs;
+  float rpmHz;       uint32_t lastRpmMs;
+  double runTimeS;   uint32_t lastHoursMs;
+  float coolantK;    uint32_t lastCoolantMs;
+  float alternatorV; uint32_t lastAltMs;
 } engine;
 const uint32_t valueMaxAgeMs = 3000;  // A value not decoded for this long is stale and is not published
 
@@ -114,6 +114,12 @@ PublishSlot hoursSlot   = { runTimeTopic,           60000, 0, 0 };
 inline bool valid8 (uint8_t  v) { return v <= 0xFA; }
 inline bool valid16(uint16_t v) { return v <= 0xFAFF; }
 inline bool valid32(uint32_t v) { return v <= 0xFAFFFFFF; }
+
+// Format a raw 0.05 V/bit J1939 voltage as "12.34", or "n/a" if not valid.
+void formatVolts(char *buf, size_t size, uint16_t raw) {
+  if (valid16(raw)) snprintf(buf, size, "%.2f", raw / 20.0);
+  else              snprintf(buf, size, "n/a");
+}
 
 void setup_wifi() {
   delay(10);
@@ -186,7 +192,7 @@ void publishEngineValues() {
   uint32_t now = millis();
   publishIfDue(rpmSlot,     engine.rpmHz,    engine.lastRpmMs,     now);
   publishIfDue(coolantSlot, engine.coolantK, engine.lastCoolantMs, now);
-  publishIfDue(voltSlot,    engine.voltage,  engine.lastVoltMs,    now);
+  publishIfDue(voltSlot,    engine.alternatorV, engine.lastAltMs,  now);
   publishIfDue(hoursSlot,   engine.runTimeS, engine.lastHoursMs,   now);
 }
 
@@ -271,11 +277,22 @@ void loop()
                   Serial.printf("Coolant Temperature: %.2f\n", engine.coolantK);
                   break;
       case 65271: {
-                  uint16_t raw = Data[6] | Data[7] << 8;                      // SPN 158, 0.05 V/bit (see #8)
-                  if (!valid16(raw)) break;
-                  engine.voltage = raw / 20.0;                                // get alternator voltage
-                  engine.lastVoltMs = now;
-                  Serial.printf("Alternator Voltage: %.2f\n", engine.voltage);
+                  // VEP1 holds three voltages, each 2 bytes at 0.05 V/bit:
+                  //   bytes 3-4 SPN 167 charging system (alternator) potential  <- published
+                  //   bytes 5-6 SPN 168 battery potential / power input         (logged only)
+                  //   bytes 7-8 SPN 158 keyswitch battery potential             (logged only)
+                  // Not every MDI fills in all three; invalid ones are logged as n/a.
+                  uint16_t rawAlt = Data[2] | Data[3] << 8;
+                  uint16_t rawBat = Data[4] | Data[5] << 8;
+                  uint16_t rawKey = Data[6] | Data[7] << 8;
+                  char alt[8], bat[8], key[8];
+                  formatVolts(alt, sizeof(alt), rawAlt);
+                  formatVolts(bat, sizeof(bat), rawBat);
+                  formatVolts(key, sizeof(key), rawKey);
+                  Serial.printf("Voltages: alternator %s  battery %s  keyswitch %s\n", alt, bat, key);
+                  if (!valid16(rawAlt)) break;
+                  engine.alternatorV = rawAlt / 20.0;                         // get alternator voltage
+                  engine.lastAltMs = now;
                   break;
                   }
     }

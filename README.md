@@ -29,7 +29,11 @@ NMEA 2000 output for MQTT over Wi-Fi. Buhhe's original hardware notes are in
 | Engine speed | 61444 EEC1 (SPN 190) | `propulsion.main.revolutions` | Hz |
 | Engine hours | 65253 HOURS (SPN 247) | `propulsion.main.runTime` | s |
 | Coolant temperature | 65262 ET1 (SPN 110) | `propulsion.main.coolantTemperature` | K |
-| Battery / alternator voltage | 65271 VEP1 (SPN 158) | `propulsion.main.alternatorVoltage` *(read but not yet published)* | V |
+| Alternator voltage | 65271 VEP1 (SPN 167) | `propulsion.main.alternatorVoltage` | V |
+
+PGN 65271 also carries battery potential (SPN 168) and keyswitch battery potential
+(SPN 158). These are printed on Serial with the alternator voltage but not published
+yet: not every Volvo Penta MDI fills in all three, so check the Serial output first.
 
 The values are in Signal K's SI units. Each value is published as a plain
 number string, with the MQTT retain flag set, to:
