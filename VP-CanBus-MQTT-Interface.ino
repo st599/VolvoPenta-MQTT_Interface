@@ -80,8 +80,15 @@ const uint32_t watchdogTimeoutMs = 10000;        // Reboot if loop() stops runni
 MCP_CAN CAN0(5); 
 
 const char Description[] = "Description: Volvo Penta->N2K interface. Read J1939 data from VP canbus, \nconvert it and send it to a SignalK server.\n\n";
-const char mqttPrefix[] = "W/signalk/";  // MQTT topic prefix for SignalK data
-const char mmsi[] = "123456789";  // MMSI number for the vessel, used in MQTT topics
+// Topics follow the signalk-mqtt-bridge plugin (https://github.com/iuriaranda/signalk-mqtt-bridge):
+//   W/signalk/<systemId>/vessels/self/<path>   with a plain number as the payload.
+// "W/" means "write a delta to Signal K". The bridge ignores any message whose
+// <systemId> doesn't match its own, so this must match exactly.
+const char mqttPrefix[] = "W/signalk/";
+// The bridge's system id: your MMSI if one is set in the Signal K server's vessel
+// settings (MMSI takes priority), otherwise the last part of the server's UUID.
+// The bridge's plugin settings page shows the id it is using.
+const char signalkSystemId[] = "123456789";
 const char runTimeTopic[] = "/vessels/self/propulsion/main/runTime"; // MQTT topic for engine hours
 const char coolantTemperatureTopic[] = "/vessels/self/propulsion/main/coolantTemperature"; // MQTT topic for coolant temperature
 const char alternatorVoltageTopic[] = "/vessels/self/propulsion/main/alternatorVoltage"; // MQTT topic for alternator voltage
@@ -105,7 +112,7 @@ const uint32_t valueMaxAgeMs = 3000;  // A value not decoded for this long is st
 
 // Rate limit for one published value.
 struct PublishSlot {
-  const char *leaf;          // Topic suffix after <mqttPrefix><mmsi>
+  const char *leaf;          // Topic suffix after <mqttPrefix><signalkSystemId>
   uint32_t intervalMs;       // Minimum time between publishes
   uint8_t decimals;          // Decimal places in the payload
   bool retain;               // Retained? Only for values still meaningful with the engine off
@@ -217,11 +224,11 @@ bool mqttEnsureConnected() {
   return false;
 }
 
-// Publish one value to <mqttPrefix><mmsi><leaf>, logging any failure.
+// Publish one value to <mqttPrefix><signalkSystemId><leaf>, logging any failure.
 void publishValue(const char *leaf, double v, uint8_t decimals, bool retain) {
   char topic[160];
   char payload[24];
-  snprintf(topic, sizeof(topic), "%s%s%s", mqttPrefix, mmsi, leaf);
+  snprintf(topic, sizeof(topic), "%s%s%s", mqttPrefix, signalkSystemId, leaf);
   snprintf(payload, sizeof(payload), "%.*f", decimals, v);
   if (client.publish(topic, payload, retain))
     Serial.printf("MQTT %s = %s\n", leaf, payload);
@@ -283,7 +290,7 @@ void setup() {
   uint8_t mac[6];
   WiFi.macAddress(mac);
   snprintf(mqttClientId, sizeof(mqttClientId), "vp-gateway-%02x%02x%02x", mac[3], mac[4], mac[5]);
-  snprintf(mqttStatusTopic, sizeof(mqttStatusTopic), "%s%s%s", mqttPrefix, mmsi, statusTopic);
+  snprintf(mqttStatusTopic, sizeof(mqttStatusTopic), "%s%s%s", mqttPrefix, signalkSystemId, statusTopic);
   client.setServer(mqtt_broker, mqtt_port);
   client.setSocketTimeout(2);     // Seconds to wait for the broker's reply, so a dead broker doesn't stall CAN reading for long
 
