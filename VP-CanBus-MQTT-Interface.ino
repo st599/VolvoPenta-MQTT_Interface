@@ -39,6 +39,7 @@
 #include <SPI.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <esp_task_wdt.h>
 
 //
 //  AUTHOR IMPORTS
@@ -55,6 +56,8 @@ WiFiClient espClient; // Create a WiFi client for MQTT communication
 PubSubClient client(espClient); // Create an MQTT client using the WiFi client
 char mqttClientId[32];          // Unique client ID, built from the MAC address in setup()
 const unsigned long mqttRetryIntervalMs = 5000;  // Minimum time between MQTT connection attempts
+const unsigned long wifiRetryIntervalMs = 30000; // Restart the Wi-Fi connection if still down after this long
+const uint32_t watchdogTimeoutMs = 10000;        // Reboot if loop() stops running for this long
 
 
 // CAN bus speed and MCP2515 crystal. Set MCP_CRYSTAL to the marking on the module's crystal.
@@ -121,24 +124,59 @@ void formatVolts(char *buf, size_t size, uint16_t raw) {
   else              snprintf(buf, size, "n/a");
 }
 
-void setup_wifi() {
-  delay(10);
-  // We start by connecting to a WiFi network
-  Serial.println();
-  Serial.print("Connecting to ");
-  Serial.println(ssid);
-
-  WiFi.begin(ssid, password);
-
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
+// Log Wi-Fi connects and drops. Runs in the Wi-Fi event task.
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  switch (event) {
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      Serial.printf("WiFi connected, IP address %s\n", WiFi.localIP().toString().c_str());
+      break;
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+      Serial.printf("WiFi disconnected, reason %d\n", info.wifi_sta_disconnected.reason);
+      break;
+    default:
+      break;
   }
+}
 
-  Serial.println("");
-  Serial.println("WiFi connected");
-  Serial.println("IP address: ");
-  Serial.println(WiFi.localIP());
+// Start connecting to Wi-Fi without waiting for it. The ESP32 reconnects by
+// itself after a drop; wifiKeepAlive() is a backstop in case it gives up.
+void setup_wifi() {
+  Serial.printf("Connecting to WiFi %s\n", ssid);
+  WiFi.onEvent(onWiFiEvent);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(ssid, password);
+}
+
+// If Wi-Fi has been down for wifiRetryIntervalMs, start the connection again.
+void wifiKeepAlive() {
+  static unsigned long downSinceMs = 0;
+  if (WiFi.status() == WL_CONNECTED) {
+    downSinceMs = 0;
+    return;
+  }
+  unsigned long now = millis();
+  if (downSinceMs == 0) {
+    downSinceMs = now;
+  } else if (now - downSinceMs >= wifiRetryIntervalMs) {
+    Serial.println("WiFi still down, restarting connection");
+    WiFi.disconnect();
+    WiFi.begin(ssid, password);
+    downSinceMs = now;
+  }
+}
+
+// Set the task watchdog to watchdogTimeoutMs and watch loop()'s task.
+// The ESP32 core has already started the watchdog, so reconfigure it.
+void setupWatchdog() {
+  esp_task_wdt_config_t config = {
+    .timeout_ms = watchdogTimeoutMs,
+    .idle_core_mask = 1 << 0,     // Also watch core 0's idle task, as the core does by default
+    .trigger_panic = true,        // Reboot when it fires
+  };
+  if (esp_task_wdt_reconfigure(&config) != ESP_OK)
+    esp_task_wdt_init(&config);
+  esp_task_wdt_add(NULL);         // Watch the task that runs loop()
 }
 
 // Connect to the MQTT broker if not already connected.
@@ -201,7 +239,7 @@ void setup() {
   Serial.begin(115200);
   delay(50);
 
-  // Connect to WiFi
+  // Start connecting to WiFi (doesn't wait)
   setup_wifi();
 
   //  Initialize CAN bus
@@ -210,8 +248,9 @@ void setup() {
     Serial.println("MCP2515 Initialized Successfully");
   else
   {
-    Serial.println("Error Initializing MCP2515...");
-    while (1);
+    Serial.println("Error Initializing MCP2515, restarting in 5 s...");
+    delay(5000);
+    ESP.restart();
   }
 
   CAN0.setMode(MCP_LISTENONLY);   // Set operation mode to listen only. We don't want to write anything to the VP CAN-Bus
@@ -224,7 +263,7 @@ void setup() {
   client.setServer(mqtt_broker, mqtt_port);
   client.setSocketTimeout(2);     // Seconds to wait for the broker's reply, so a dead broker doesn't stall CAN reading for long
 
-  delay(200);
+  setupWatchdog();
 }
 
 
@@ -237,6 +276,8 @@ void loop()
   unsigned char len = 0;
   unsigned char Data[16];
 
+  esp_task_wdt_reset();           // Tell the watchdog loop() is still running
+  wifiKeepAlive();                // Restart Wi-Fi if it has been down too long
   mqttEnsureConnected();          // (Re)connect to the broker if needed, without blocking
   client.loop();                  // Service the MQTT connection (keep-alives, incoming packets)
 

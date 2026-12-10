@@ -201,9 +201,11 @@ Don't commit real Wi-Fi credentials to a public repository.
 
 | Symptom | Likely cause |
 |---|---|
-| `Error Initializing MCP2515...` | SPI wiring, power, or wrong crystal setting |
+| `Error Initializing MCP2515, restarting in 5 s...` in a loop | SPI wiring, power, or wrong crystal setting. The board restarts every 5 s until the MCP2515 answers. |
 | Initialises but prints nothing | Wrong bit rate (try 250 kbit/s), CAN H/L swapped, or ignition off |
-| Values print but nothing reaches MQTT | Sketch doesn't call `client.connect()` / `client.loop()` yet (see audit) |
+| `WiFi disconnected, reason N` repeating | Wrong SSID or password, or out of range. The board keeps retrying, and restarts the connection every 30 s. |
+| `Connecting to MQTT broker ... failed, state=-2` | Broker address or port wrong, or broker not running. Retries every 5 s. |
+| Board reboots with a `task_wdt` message | `loop()` was stuck for more than 10 s. The watchdog restarted it. |
 
 ---
 
