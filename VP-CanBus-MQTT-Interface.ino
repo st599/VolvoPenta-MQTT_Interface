@@ -81,6 +81,20 @@ struct EngineState {
   float coolantK;  uint32_t lastCoolantMs;
   float voltage;   uint32_t lastVoltMs;
 } engine;
+const uint32_t valueMaxAgeMs = 3000;  // A value not decoded for this long is stale and is not published
+
+// Rate limit for one published value.
+struct PublishSlot {
+  const char *leaf;          // Topic suffix after <mqttPrefix><mmsi>
+  uint32_t intervalMs;       // Minimum time between publishes
+  uint8_t decimals;          // Decimal places in the payload
+  uint32_t lastPublishedMs;  // millis() of the last publish (0 = never)
+};
+
+PublishSlot rpmSlot     = { revolutionsTopic,        1000, 2, 0 };
+PublishSlot coolantSlot = { coolantTemperatureTopic, 2000, 1, 0 };
+PublishSlot voltSlot    = { alternatorVoltageTopic,  2000, 2, 0 };
+PublishSlot hoursSlot   = { runTimeTopic,           60000, 0, 0 };
 
 //
 //   FUNCTION DEFINITIONS
@@ -130,10 +144,34 @@ bool mqttEnsureConnected() {
   return false;
 }
 
-// Publish one retained value, logging any failure.
-void mqttPublish(const char *topic, double value) {
-  if (!client.publish(topic, String(value).c_str(), true))
+// Publish one retained value to <mqttPrefix><mmsi><leaf>, logging any failure.
+void publishValue(const char *leaf, double v, uint8_t decimals) {
+  char topic[160];
+  char payload[24];
+  snprintf(topic, sizeof(topic), "%s%s%s", mqttPrefix, mmsi, leaf);
+  snprintf(payload, sizeof(payload), "%.*f", decimals, v);
+  if (client.publish(topic, payload, true))
+    Serial.printf("MQTT %s = %s\n", leaf, payload);
+  else
     Serial.printf("MQTT publish failed: %s (state=%d)\n", topic, client.state());
+}
+
+// Publish v if it was decoded within valueMaxAgeMs and the slot's interval has passed.
+void publishIfDue(PublishSlot &slot, double v, uint32_t lastDecodedMs, uint32_t now) {
+  if (lastDecodedMs == 0 || now - lastDecodedMs >= valueMaxAgeMs) return;    // Never seen, or stale
+  if (slot.lastPublishedMs != 0 && now - slot.lastPublishedMs < slot.intervalMs) return;
+  slot.lastPublishedMs = now;
+  publishValue(slot.leaf, v, slot.decimals);
+}
+
+// Publish every value that is fresh and due. Each value goes at its own rate.
+void publishEngineValues() {
+  if (!client.connected()) return;
+  uint32_t now = millis();
+  publishIfDue(rpmSlot,     engine.rpmHz,    engine.lastRpmMs,     now);
+  publishIfDue(coolantSlot, engine.coolantK, engine.lastCoolantMs, now);
+  publishIfDue(voltSlot,    engine.voltage,  engine.lastVoltMs,    now);
+  publishIfDue(hoursSlot,   engine.runTimeS, engine.lastHoursMs,   now);
 }
 
 void setup() {
@@ -175,7 +213,6 @@ void loop()
   long unsigned int PGN;
   unsigned char len = 0;
   unsigned char Data[16];
-  static int SendSTAT;
 
   mqttEnsureConnected();          // (Re)connect to the broker if needed, without blocking
   client.loop();                  // Service the MQTT connection (keep-alives, incoming packets)
@@ -200,40 +237,19 @@ void loop()
                   double engineHours = (Data[0] + Data[1] * 256)/20;          // get engine hours
                   engine.runTimeS = engineHours * hoursToSeconds;             // convert engine hours to seconds
                   engine.lastHoursMs = now;
-                  SendSTAT |= 1;                                              // set status 'engine hours value is available'
                   Serial.printf("Engine Hours: %.2f\n", engineHours);
                   break;
                   }
       case 65262: engine.coolantK = Data[0] - 40 + celsiusToKelvin;           // get coolant temperature
                   engine.lastCoolantMs = now;
-                  SendSTAT |= 2;                                              // set status 'coolant temperature value is available'
                   Serial.printf("Coolant Temperature: %.2f\n", engine.coolantK);
                   break;
       case 65271: engine.voltage = (Data[7] * 256.0 + Data[6]) / 20.0;        // get alternator voltage
                   engine.lastVoltMs = now;
-                  SendSTAT |= 4;                                              // set status 'alternator voltage value is available'
                   Serial.printf("Alternator Voltage: %.2f\n", engine.voltage);
                   break;
     }
-
-    if ( SendSTAT == 0x07 )   // are the three values available
-    {
-      Serial.printf("Battery: %.2f V  Hours: %.2f  Temperature: %.2f K  Revolutions: %.2f (Hz)\n",
-                    engine.voltage, engine.runTimeS / hoursToSeconds, engine.coolantK, engine.rpmHz);
-      char str[256];
-      strcpy(str, mqttPrefix);
-      strcat(str, mmsi);  
-      strcat(str, runTimeTopic);
-      mqttPublish(str, engine.runTimeS);       // Publish engine seconds to MQTT topic
-      strcpy(str, mqttPrefix);
-      strcat(str, mmsi);
-      strcat(str, coolantTemperatureTopic);
-      mqttPublish(str, engine.coolantK);       // Publish coolant temperature to MQTT topic
-      strcpy(str, mqttPrefix);
-      strcat(str, mmsi);
-      strcat(str, revolutionsTopic);
-      mqttPublish(str, engine.rpmHz);          // Publish revolutions to MQTT topic
-      SendSTAT = 0;
-    }
   }
+
+  publishEngineValues();          // Publish each fresh value at its own rate
 } 
