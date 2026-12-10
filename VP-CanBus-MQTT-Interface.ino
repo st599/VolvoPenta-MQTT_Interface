@@ -55,6 +55,7 @@ const int mqtt_port = 1883; // MQTT broker port (default is 1883 for non-secure 
 WiFiClient espClient; // Create a WiFi client for MQTT communication
 PubSubClient client(espClient); // Create an MQTT client using the WiFi client
 char mqttClientId[32];          // Unique client ID, built from the MAC address in setup()
+char mqttStatusTopic[96];       // Full status topic, built in setup()
 const unsigned long mqttRetryIntervalMs = 5000;  // Minimum time between MQTT connection attempts
 const unsigned long wifiRetryIntervalMs = 30000; // Restart the Wi-Fi connection if still down after this long
 const uint32_t watchdogTimeoutMs = 10000;        // Reboot if loop() stops running for this long
@@ -78,6 +79,7 @@ const char mmsi[] = "123456789";  // MMSI number for the vessel, used in MQTT to
 const char runTimeTopic[] = "/vessels/self/propulsion/main/runTime"; // MQTT topic for engine hours
 const char coolantTemperatureTopic[] = "/vessels/self/propulsion/main/coolantTemperature"; // MQTT topic for coolant temperature
 const char alternatorVoltageTopic[] = "/vessels/self/propulsion/main/alternatorVoltage"; // MQTT topic for alternator voltage
+const char statusTopic[] = "/gateway/status"; // Retained "online"/"offline"; "offline" is the MQTT Last Will
 const char revolutionsTopic[] = "/vessels/self/propulsion/main/revolutions"; // MQTT topic for Revolutions (Hz)
 
 #define celsiusToKelvin 273.15  // Constant to convert Celsius to Kelvin, if needed in future calculations
@@ -100,13 +102,14 @@ struct PublishSlot {
   const char *leaf;          // Topic suffix after <mqttPrefix><mmsi>
   uint32_t intervalMs;       // Minimum time between publishes
   uint8_t decimals;          // Decimal places in the payload
+  bool retain;               // Retained? Only for values still meaningful with the engine off
   uint32_t lastPublishedMs;  // millis() of the last publish (0 = never)
 };
 
-PublishSlot rpmSlot     = { revolutionsTopic,        1000, 2, 0 };
-PublishSlot coolantSlot = { coolantTemperatureTopic, 2000, 1, 0 };
-PublishSlot voltSlot    = { alternatorVoltageTopic,  2000, 2, 0 };
-PublishSlot hoursSlot   = { runTimeTopic,           60000, 0, 0 };
+PublishSlot rpmSlot     = { revolutionsTopic,        1000, 2, false, 0 };
+PublishSlot coolantSlot = { coolantTemperatureTopic, 2000, 1, false, 0 };
+PublishSlot voltSlot    = { alternatorVoltageTopic,  2000, 2, false, 0 };
+PublishSlot hoursSlot   = { runTimeTopic,           60000, 0, true,  0 };
 
 //
 //   FUNCTION DEFINITIONS
@@ -196,21 +199,23 @@ bool mqttEnsureConnected() {
   lastAttemptMs = now;
 
   Serial.printf("Connecting to MQTT broker %s:%d as %s... ", mqtt_broker, mqtt_port, mqttClientId);
-  if (client.connect(mqttClientId)) {
+  // Last Will: if the gateway drops off without disconnecting, the broker sets status to "offline".
+  if (client.connect(mqttClientId, NULL, NULL, mqttStatusTopic, 1, true, "offline")) {
     Serial.println("connected");
+    client.publish(mqttStatusTopic, "online", true);
     return true;
   }
   Serial.printf("failed, state=%d\n", client.state());
   return false;
 }
 
-// Publish one retained value to <mqttPrefix><mmsi><leaf>, logging any failure.
-void publishValue(const char *leaf, double v, uint8_t decimals) {
+// Publish one value to <mqttPrefix><mmsi><leaf>, logging any failure.
+void publishValue(const char *leaf, double v, uint8_t decimals, bool retain) {
   char topic[160];
   char payload[24];
   snprintf(topic, sizeof(topic), "%s%s%s", mqttPrefix, mmsi, leaf);
   snprintf(payload, sizeof(payload), "%.*f", decimals, v);
-  if (client.publish(topic, payload, true))
+  if (client.publish(topic, payload, retain))
     Serial.printf("MQTT %s = %s\n", leaf, payload);
   else
     Serial.printf("MQTT publish failed: %s (state=%d)\n", topic, client.state());
@@ -221,7 +226,7 @@ void publishIfDue(PublishSlot &slot, double v, uint32_t lastDecodedMs, uint32_t 
   if (lastDecodedMs == 0 || now - lastDecodedMs >= valueMaxAgeMs) return;    // Never seen, or stale
   if (slot.lastPublishedMs != 0 && now - slot.lastPublishedMs < slot.intervalMs) return;
   slot.lastPublishedMs = now;
-  publishValue(slot.leaf, v, slot.decimals);
+  publishValue(slot.leaf, v, slot.decimals, slot.retain);
 }
 
 // Publish every value that is fresh and due. Each value goes at its own rate.
@@ -232,6 +237,16 @@ void publishEngineValues() {
   publishIfDue(coolantSlot, engine.coolantK, engine.lastCoolantMs, now);
   publishIfDue(voltSlot,    engine.alternatorV, engine.lastAltMs,  now);
   publishIfDue(hoursSlot,   engine.runTimeS, engine.lastHoursMs,   now);
+
+  // When engine speed stops arriving, publish 0 once so displays go back to idle.
+  static bool rpmLive = false;
+  bool rpmFresh = engine.lastRpmMs != 0 && now - engine.lastRpmMs < valueMaxAgeMs;
+  if (rpmFresh) {
+    rpmLive = true;
+  } else if (rpmLive) {
+    rpmLive = false;
+    publishValue(rpmSlot.leaf, 0, rpmSlot.decimals, rpmSlot.retain);
+  }
 }
 
 void setup() {
@@ -260,6 +275,7 @@ void setup() {
   uint8_t mac[6];
   WiFi.macAddress(mac);
   snprintf(mqttClientId, sizeof(mqttClientId), "vp-gateway-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  snprintf(mqttStatusTopic, sizeof(mqttStatusTopic), "%s%s%s", mqttPrefix, mmsi, statusTopic);
   client.setServer(mqtt_broker, mqtt_port);
   client.setSocketTimeout(2);     // Seconds to wait for the broker's reply, so a dead broker doesn't stall CAN reading for long
 
