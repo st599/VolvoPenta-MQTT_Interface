@@ -1,24 +1,194 @@
-# VolvoPenta-N2K_Interface
-Interface to send the VP-CANbus-J1939 data to yout N2K network.
-see: https://github.com/buhhe/VolvoPenta-N2K_Interface/blob/main/20211215%20J1939-N2K.pdf
+# Volvo Penta CAN bus → MQTT / Signal K gateway
 
+An ESP32 sketch that listens to the J1939 data on a Volvo Penta engine
+CAN bus (EVC / MDI) and publishes engine data over Wi-Fi to an MQTT broker,
+so a Signal K server (or anything else that can read MQTT) can use it.
 
-# Connection in cable
+The interface runs in **listen-only** mode: it never transmits on the engine bus.
 
-double wire connector 
+This project builds on Buhhe's
+[VolvoPenta-N2K_Interface](https://github.com/buhhe/VolvoPenta-N2K_Interface),
+which forwarded the same data to an NMEA 2000 network. This version swaps the
+NMEA 2000 output for MQTT over Wi-Fi. Buhhe's original hardware notes are in
+[20211215 J1939-N2K.pdf](20211215%20J1939-N2K.pdf).
 
-1 single brown
-2 double blue CAN low
-3 single white
-4 double black Minus
-5 double yellow CAN high
-6 double red Plus
+> **Status: experimental.** See [AUDIT.md](AUDIT.md) and the
+> [issue tracker](https://github.com/st599/VolvoPenta-MQTT_Interface/issues) for known
+> defects. The sketch does not yet connect to the MQTT broker (#2).
 
-single connector 
+> **Disclaimer:** these wiring details come from one boat. Check every pin
+> on your own engine harness with a meter before you connect anything. You are
+> responsible for any damage to your engine electronics or vessel systems.
 
-1 blue CAN low
-2 nc
-3 yellow CAN high
-4 black Minis
-5 nc
-6 red Plus
+---
+
+## What it publishes
+
+| Data | J1939 PGN (SPN) | Signal K path | Unit sent |
+|---|---|---|---|
+| Engine speed | 61444 EEC1 (SPN 190) | `propulsion.main.revolutions` | Hz |
+| Engine hours | 65253 HOURS (SPN 247) | `propulsion.main.runTime` | s |
+| Coolant temperature | 65262 ET1 (SPN 110) | `propulsion.main.coolantTemperature` | K |
+| Battery / alternator voltage | 65271 VEP1 (SPN 158) | `propulsion.main.alternatorVoltage` *(read but not yet published)* | V |
+
+The values are in Signal K's SI units. Each value is published as a plain
+number string, with the MQTT retain flag set, to:
+
+```
+W/signalk/<MMSI>/vessels/self/propulsion/main/<value>
+```
+
+for example `W/signalk/123456789/vessels/self/propulsion/main/coolantTemperature`.
+
+Your MQTT-to-Signal K bridge must be set up to accept this topic layout.
+
+---
+
+## Hardware
+
+### Recommended: ESP32 with a built-in CAN controller
+
+Every current ESP32 (ESP32, S2, S3, C3, C6) has a built-in CAN 2.0B controller,
+which Espressif calls **TWAI**. With TWAI, the only extra part you need is a
+3.3 V CAN transceiver. That means fewer parts, no 5 V logic on the ESP32's pins,
+and no SPI wiring.
+
+| Part | Suggested |
+|---|---|
+| Microcontroller | **ESP32-S3** dev board (e.g. ESP32-S3-DevKitC-1). A classic ESP32-WROOM-32 DevKit also works. |
+| CAN transceiver | **SN65HVD230** (or SN65HVD231/232): 3.3 V, connects directly to the TWAI TX/RX pins |
+| Power | Automotive-rated buck converter, 9–36 V in → 5 V out, with reverse-polarity and transient protection |
+| All-in-one option | A board that combines an ESP32-S3, a CAN transceiver and a wide-input (about 7–36 V) supply, such as the Waveshare ESP32-S3-RS485-CAN. Check the input range in the datasheet before you buy. |
+
+See [AUDIT.md § Platform recommendation](AUDIT.md#platform-recommendation) for the reasoning.
+
+> **Why a transceiver when the gateway only listens?** The CAN controller (TWAI or
+> MCP2515) works with logic-level TX/RX signals. The transceiver converts the
+> differential CAN-H/CAN-L bus into the logic-level RX signal, so it's needed to
+> *receive* as well as to send. Listen-only mode just stops the controller driving TX.
+> Unlike Buhhe's N2K version, there is no second transceiver: the output goes over Wi-Fi.
+
+### Current sketch: ESP32 + MCP2515 module
+
+The sketch as written uses an external MCP2515 SPI CAN controller (the common
+blue "MCP2515 + TJA1050" module):
+
+| MCP2515 module | ESP32 GPIO |
+|---|---|
+| CS | 5 |
+| INT | 17 |
+| SCK | 18 |
+| SI (MOSI) | 23 |
+| SO (MISO) | 19 |
+| VCC | see warning below |
+| GND | GND |
+
+> **Warning:** the TJA1050 on these modules needs 5 V. If the MCP2515 also runs at 5 V,
+> its SO and INT outputs drive 5 V into the ESP32's 3.3 V-only inputs, which can
+> damage the ESP32. Power the MCP2515 from 3.3 V and the TJA1050 from 5 V (this
+> needs a board modification), or use the TWAI option above.
+
+Also check the crystal on your module. Many are **8 MHz**, but the sketch sets `MCP_16MHZ`.
+
+---
+
+## Wiring to the engine
+
+The engine data comes from the 6-pin **Deutsch DT** connector between the
+engine harness and the tachometer/display. Make a Y-cable (one male and one
+female DT06/DT04 6-pin plug) so the interface sits in parallel with the gauge.
+
+### Deutsch 6-pin pinout (as found on the original boat)
+
+| Pin | Function |
+|---|---|
+| 1 | not used |
+| 2 | CAN Low |
+| 3 | not used |
+| 4 | GND (−) |
+| 5 | CAN High |
+| 6 | Supply (+) |
+
+> **Measure pin 6 before you rely on it.** Buhhe's PDF labels it "+5 V" in one
+> place and says it needs a 12 V → 5 V step-down in another. On a 12 V boat,
+> expect up to about 14.4 V while charging, plus transients. Always feed the ESP32
+> through a proper buck converter.
+
+### Y-cable colour codes (as built on the original boat)
+
+**Twin-wire side** (the end that carries both the harness and the gauge leg):
+
+| Pin | Colour | Function |
+|---|---|---|
+| 1 | brown (single) | not used |
+| 2 | blue (double) | CAN Low |
+| 3 | white (single) | not used |
+| 4 | black (double) | GND |
+| 5 | yellow (double) | CAN High |
+| 6 | red (double) | Supply + |
+
+**Single-wire side** (to the interface):
+
+| Pin | Colour | Function |
+|---|---|---|
+| 1 | blue | CAN Low |
+| 2 | — | not connected |
+| 3 | yellow | CAN High |
+| 4 | black | GND |
+| 5 | — | not connected |
+| 6 | red | Supply + |
+
+The engine bus is already terminated. **Do not add a 120 Ω terminator** on the
+interface side; remove or disable the one fitted to your transceiver module.
+
+---
+
+## Software
+
+### Libraries
+
+| Library | Source |
+|---|---|
+| ESP32 Arduino core | Boards Manager → *esp32* by Espressif |
+| MCP_CAN | [coryjfowler/MCP_CAN_lib](https://github.com/coryjfowler/MCP_CAN_lib) |
+| PubSubClient | Library Manager → *PubSubClient* by Nick O'Leary |
+
+`SPI`, `WiFi` and `Preferences` are part of the ESP32 core.
+
+### Configuration
+
+Edit the constants at the top of `VP-CanBus-MQTT-Interface.ino`:
+
+| Constant | Meaning |
+|---|---|
+| `ssid`, `password` | Wi-Fi network |
+| `mqtt_broker`, `mqtt_port` | MQTT broker (often the Signal K server) |
+| `mmsi` | Your vessel's MMSI, used in the topic |
+| `CAN_500KBPS` / `MCP_16MHZ` in `setup()` | Bus speed and MCP2515 crystal. J1939 is normally **250 kbit/s**. See the audit. |
+
+Don't commit real Wi-Fi credentials to a public repository.
+
+### Build and flash
+
+1. Install the libraries above.
+2. Select your board (e.g. *ESP32 Dev Module*) and port.
+3. Upload, then open the Serial Monitor at **115200 baud**.
+4. You should see Wi-Fi connect, then `MCP2515 Initialized Successfully`,
+   then decoded values once the engine ignition is on.
+
+### Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `Error Initializing MCP2515...` | SPI wiring, power, or wrong crystal setting |
+| Initialises but prints nothing | Wrong bit rate (try 250 kbit/s), CAN H/L swapped, or ignition off |
+| Values print but nothing reaches MQTT | Sketch doesn't call `client.connect()` / `client.loop()` yet (see audit) |
+
+---
+
+## Licence
+
+The licence is **GPL v3** (see [LICENSE](LICENSE)).
+The source file header currently says LGPL 2.1. See the audit; the two need to agree.
+
+Original work © Buhhe 2021. MQTT version © Simon Thompson 2026.
