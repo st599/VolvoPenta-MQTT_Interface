@@ -62,9 +62,9 @@ const char Description[] = "Description: Volvo Penta->N2K interface. Read J1939 
 const char mqttPrefix[] = "W/signalk/";  // MQTT topic prefix for SignalK data
 const char mmsi[] = "123456789";  // MMSI number for the vessel, used in MQTT topics
 const char runTimeTopic[] = "/vessels/self/propulsion/main/runTime"; // MQTT topic for engine hours
-const char coolantTempTopic[] = "/vessels/self/propulsion/main/coolantTemperature"; // MQTT topic for coolant temperature
+const char coolantTemperatureTopic[] = "/vessels/self/propulsion/main/coolantTemperature"; // MQTT topic for coolant temperature
 const char alternatorVoltageTopic[] = "/vessels/self/propulsion/main/alternatorVoltage"; // MQTT topic for alternator voltage
-const char rpmTopic[] = "/vessels/self/propulsion/main/revolutions"; // MQTT topic for Revolutions (Hz)
+const char revolutionsTopic[] = "/vessels/self/propulsion/main/revolutions"; // MQTT topic for Revolutions (Hz)
 
 #define celsiusToKelvin 273.15  // Constant to convert Celsius to Kelvin, if needed in future calculations
 #define hoursToSeconds 3600  // Constant to convert hours to seconds, if needed in future calculations
