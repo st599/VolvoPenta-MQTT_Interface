@@ -57,6 +57,15 @@ char mqttClientId[32];          // Unique client ID, built from the MAC address 
 const unsigned long mqttRetryIntervalMs = 5000;  // Minimum time between MQTT connection attempts
 
 
+// CAN bus speed and MCP2515 crystal. Set MCP_CRYSTAL to the marking on the module's crystal.
+// J1939 (Volvo Penta EVC) normally runs at 250 kbit/s. An 8 MHz module set to
+// "16 MHz / 500k" actually runs at 250k, so these values may already give 250k on the bus.
+// See issue #5 and the README before changing them.
+#define CAN_BITRATE      CAN_500KBPS   // CAN_250KBPS or CAN_500KBPS
+#define CAN_BITRATE_NAME "500 kbit/s"
+#define MCP_CRYSTAL      MCP_16MHZ     // MCP_8MHZ or MCP_16MHZ
+#define MCP_CRYSTAL_NAME "16 MHz"
+
 #define CAN0_INT 17                            
 MCP_CAN CAN0(5); 
 
@@ -183,7 +192,8 @@ void setup() {
   setup_wifi();
 
   //  Initialize CAN bus
-  if(CAN0.begin(MCP_ANY, CAN_500KBPS, MCP_16MHZ) == CAN_OK) // Initialize MCP2515 running at 16MHz with a baudrate of 500kb/s and the masks and filters disabled.
+  Serial.printf("CAN config: %s, MCP2515 crystal %s\n", CAN_BITRATE_NAME, MCP_CRYSTAL_NAME);
+  if(CAN0.begin(MCP_ANY, CAN_BITRATE, MCP_CRYSTAL) == CAN_OK) // Initialize MCP2515 with the masks and filters disabled.
     Serial.println("MCP2515 Initialized Successfully");
   else
   {

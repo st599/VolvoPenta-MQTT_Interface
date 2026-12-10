@@ -88,7 +88,8 @@ blue "MCP2515 + TJA1050" module):
 > damage the ESP32. Power the MCP2515 from 3.3 V and the TJA1050 from 5 V (this
 > needs a board modification), or use the TWAI option above.
 
-Also check the crystal on your module. Many are **8 MHz**, but the sketch sets `MCP_16MHZ`.
+Also check the crystal on your module (the silver can marked `8.000` or `16.000`).
+Many are **8 MHz**, but the sketch is set for 16 MHz. See [CAN bit rate and crystal](#can-bit-rate-and-crystal).
 
 ---
 
@@ -164,7 +165,23 @@ Edit the constants at the top of `VP-CanBus-MQTT-Interface.ino`:
 | `ssid`, `password` | Wi-Fi network |
 | `mqtt_broker`, `mqtt_port` | MQTT broker (often the Signal K server) |
 | `mmsi` | Your vessel's MMSI, used in the topic |
-| `CAN_500KBPS` / `MCP_16MHZ` in `setup()` | Bus speed and MCP2515 crystal. J1939 is normally **250 kbit/s**. See the audit. |
+| `CAN_BITRATE`, `MCP_CRYSTAL` | Bus speed and MCP2515 crystal. See below. |
+
+### CAN bit rate and crystal
+
+J1939, which Volvo Penta EVC systems use, normally runs at **250 kbit/s**. The
+sketch currently uses `CAN_500KBPS` with `MCP_16MHZ`, inherited from the upstream
+project. On a module with an **8 MHz** crystal that setting actually runs at
+250 kbit/s, which is probably why it works there.
+
+| Crystal on your module | Set |
+|---|---|
+| 16 MHz | `CAN_BITRATE CAN_250KBPS`, `MCP_CRYSTAL MCP_16MHZ` |
+| 8 MHz | `CAN_BITRATE CAN_250KBPS`, `MCP_CRYSTAL MCP_8MHZ` |
+
+Update the `*_NAME` strings to match. Both settings are printed on Serial at
+start-up. To confirm the real bus speed, measure one bit with a scope or CAN
+analyser: **4 µs = 250 kbit/s**, 2 µs = 500 kbit/s. This is tracked in issue #5.
 
 Don't commit real Wi-Fi credentials to a public repository.
 
