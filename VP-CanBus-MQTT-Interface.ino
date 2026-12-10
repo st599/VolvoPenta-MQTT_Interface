@@ -53,6 +53,8 @@ const char *mqtt_broker = "192.168.0.1";  // MQTT broker address (e.g., IP addre
 const int mqtt_port = 1883; // MQTT broker port (default is 1883 for non-secure connections)
 WiFiClient espClient; // Create a WiFi client for MQTT communication
 PubSubClient client(espClient); // Create an MQTT client using the WiFi client
+char mqttClientId[32];          // Unique client ID, built from the MAC address in setup()
+const unsigned long mqttRetryIntervalMs = 5000;  // Minimum time between MQTT connection attempts
 
 
 #define CAN0_INT 17                            
@@ -93,6 +95,37 @@ void setup_wifi() {
   Serial.println(WiFi.localIP());
 }
 
+// Connect to the MQTT broker if not already connected.
+// Non-blocking between attempts: tries at most once every mqttRetryIntervalMs,
+// so CAN reading carries on while the broker is unreachable.
+// Returns true if connected.
+bool mqttEnsureConnected() {
+  static bool attempted = false;
+  static unsigned long lastAttemptMs = 0;
+
+  if (client.connected()) return true;
+  if (WiFi.status() != WL_CONNECTED) return false;
+
+  unsigned long now = millis();
+  if (attempted && now - lastAttemptMs < mqttRetryIntervalMs) return false;
+  attempted = true;
+  lastAttemptMs = now;
+
+  Serial.printf("Connecting to MQTT broker %s:%d as %s... ", mqtt_broker, mqtt_port, mqttClientId);
+  if (client.connect(mqttClientId)) {
+    Serial.println("connected");
+    return true;
+  }
+  Serial.printf("failed, state=%d\n", client.state());
+  return false;
+}
+
+// Publish one retained value, logging any failure.
+void mqttPublish(const char *topic, double value) {
+  if (!client.publish(topic, String(value).c_str(), true))
+    Serial.printf("MQTT publish failed: %s (state=%d)\n", topic, client.state());
+}
+
 void setup() {
   // Initialize serial communication, WiFi connection, and CAN bus
   Serial.begin(115200);
@@ -114,7 +147,11 @@ void setup() {
   pinMode(CAN0_INT, INPUT);       // Configuring pin for INT input
 
   // Initialize MQTT client
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  snprintf(mqttClientId, sizeof(mqttClientId), "vp-gateway-%02x%02x%02x", mac[3], mac[4], mac[5]);
   client.setServer(mqtt_broker, mqtt_port);
+  client.setSocketTimeout(2);     // Seconds to wait for the broker's reply, so a dead broker doesn't stall CAN reading for long
 
   delay(200);
 }
@@ -130,6 +167,9 @@ void loop()
   unsigned char Data[16];
   double EngineHours, CoolantTemperature, AlternatorVoltage, RPM, Revolutions_Hz, EngineSeconds;
   static int SendSTAT;
+
+  mqttEnsureConnected();          // (Re)connect to the broker if needed, without blocking
+  client.loop();                  // Service the MQTT connection (keep-alives, incoming packets)
 
   if ( Serial.available())      // Dummy to empty input buffer to avoid board to stuck with e.g. NMEA Reader
     Serial.read();
@@ -168,15 +208,15 @@ void loop()
       strcpy(str, mqttPrefix);
       strcat(str, mmsi);  
       strcat(str, runTimeTopic);
-      client.publish(str, String(EngineSeconds).c_str(), true);  // Publish engine seconds to MQTT topic
+      mqttPublish(str, EngineSeconds);         // Publish engine seconds to MQTT topic
       strcpy(str, mqttPrefix);
       strcat(str, mmsi);
       strcat(str, coolantTemperatureTopic);
-      client.publish(str, String(CoolantTemperature).c_str(), true);  // Publish coolant temperature to MQTT topic
+      mqttPublish(str, CoolantTemperature);    // Publish coolant temperature to MQTT topic
       strcpy(str, mqttPrefix);
       strcat(str, mmsi);
       strcat(str, revolutionsTopic);
-      client.publish(str, String(Revolutions_Hz).c_str(), true);  // Publish revolutions to MQTT topic
+      mqttPublish(str, Revolutions_Hz);        // Publish revolutions to MQTT topic
       strcpy(str, ""); 
       CoolantTemperature = AlternatorVoltage = EngineHours = Revolutions_Hz = EngineSeconds = 0.0; 
       SendSTAT = 0;
