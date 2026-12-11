@@ -9,7 +9,7 @@
 //                   :   Buhhe 2021
 //   Hardware        :   Waveshare ESP32-S3-CAN-2CH (CAN_1 terminal = ESP32-S3 built-in TWAI controller)
 //   Dependencies    :   Arduino IDE, ESP32 board support (esp32 by Espressif, 3.x or 4.x), PubSubClient library
-//   License         :   GNU Lesser General Public License v2.1 or later
+//   License         :   GNU General Public License v3 or later (see LICENSE)
 //   Repository      :   https://github.com/st599/VolvoPenta-MQTT_Interface 
 //   Based on        :   This code is based on the work of Buhhe and has been modified to 
 //                       read specific J1939 data from the Volvo Penta CANbus and send it to a SignalK server. 
@@ -17,17 +17,16 @@
 
 
 /*
-  This code is free software; you can redistribute it and/or
-  modify it under the terms of the GNU Lesser General Public
-  License as published by the Free Software Foundation; either
-  version 2.1 of the License, or (at your option) any later version.
-  This code is distributed in the hope that it will be useful,
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+  This program is distributed in the hope that it will be useful,
   but WITHOUT ANY WARRANTY; without even the implied warranty of
-  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-  Lesser General Public License for more details.
-  You should have received a copy of the GNU Lesser General Public
-  License along with this library; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 

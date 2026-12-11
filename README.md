@@ -330,7 +330,7 @@ arduino-cli compile --upload -p /dev/ttyACM0 \
 
 ## Licence
 
-The licence is **GPL v3** (see [LICENSE](LICENSE)).
-The source file header currently says LGPL 2.1. See the audit; the two need to agree.
+The licence is **GPL v3 or later** (see [LICENSE](LICENSE)), the same as Buhhe's
+upstream project.
 
 Original work © Buhhe 2021. MQTT version © Simon Thompson 2026.
