@@ -43,9 +43,23 @@
 //  AUTHOR IMPORTS
 //
 #if __has_include("secrets.h")
-#include "secrets.h"              // Wi-Fi and MQTT credentials, not committed
+#include "secrets.h"              // Per-vessel settings and credentials, not committed
 #else
-#error "secrets.h not found: copy secrets.example.h to secrets.h and fill in your Wi-Fi and MQTT details"
+#error "secrets.h not found: copy secrets.example.h to secrets.h and fill in your vessel's settings"
+#endif
+
+// Per-vessel settings from secrets.h. The system id is required; the rest have defaults.
+#ifndef SIGNALK_SYSTEM_ID
+#error "SIGNALK_SYSTEM_ID not set: add it to secrets.h (your MMSI, see secrets.example.h)"
+#endif
+#ifndef MQTT_BROKER
+#define MQTT_BROKER "192.168.0.1"
+#endif
+#ifndef MQTT_PORT
+#define MQTT_PORT 1883
+#endif
+#ifndef CAN_BITRATE_KBPS
+#define CAN_BITRATE_KBPS 250              // 250 or 500
 #endif
 
 //
@@ -55,8 +69,8 @@ const char *ssid = WIFI_SSID;           // Set in secrets.h
 const char *password = WIFI_PASSWORD;   // Set in secrets.h
 const char *mqtt_user = MQTT_USER;      // Set in secrets.h; "" for an anonymous broker
 const char *mqtt_pass = MQTT_PASSWORD;  // Set in secrets.h
-const char *mqtt_broker = "192.168.0.1";  // MQTT broker address (e.g., IP address or hostname of the SignalK server)
-const int mqtt_port = 1883; // MQTT broker port (default is 1883 for non-secure connections)
+const char *mqtt_broker = MQTT_BROKER;  // Set in secrets.h; default 192.168.0.1 (often the Signal K server)
+const int mqtt_port = MQTT_PORT;        // Set in secrets.h; default 1883 (non-TLS)
 WiFiClient espClient; // Create a WiFi client for MQTT communication
 PubSubClient client(espClient); // Create an MQTT client using the WiFi client
 char mqttClientId[32];          // Unique client ID, built from the MAC address in setup()
@@ -68,8 +82,8 @@ const uint32_t watchdogTimeoutMs = 10000;        // Reboot if loop() stops runni
 
 // CAN bus: the CAN_1 terminal of the Waveshare ESP32-S3-CAN-2CH, which is wired
 // (through a digital isolator and transceiver) to the ESP32-S3's TWAI controller.
-// J1939 (Volvo Penta EVC) normally runs at 250 kbit/s. See issue #5 and the README.
-#define CAN_BITRATE_KBPS 250              // 250 or 500
+// J1939 (Volvo Penta EVC) normally runs at 250 kbit/s. CAN_BITRATE_KBPS defaults to
+// 250 above and can be set to 500 in secrets.h. See issue #5 and the README.
 constexpr gpio_num_t CAN_TX_PIN = GPIO_NUM_15;  // Never driven: the controller runs listen-only
 constexpr gpio_num_t CAN_RX_PIN = GPIO_NUM_16;
 constexpr uint8_t canMaxFramesPerLoop = 32;     // Frames handled per loop() before servicing MQTT again
@@ -101,8 +115,9 @@ constexpr uint8_t canMaxFramesPerLoop = 32;     // Frames handled per loop() bef
 const char mqttPrefix[] = "W/signalk/";
 // The bridge's system id: your MMSI if one is set in the Signal K server's vessel
 // settings (MMSI takes priority), otherwise the last part of the server's UUID.
-// The bridge's plugin settings page shows the id it is using.
-const char signalkSystemId[] = "123456789";
+// The bridge's plugin settings page shows the id it is using. Set in secrets.h.
+const char signalkSystemId[] = SIGNALK_SYSTEM_ID;
+static_assert(sizeof(signalkSystemId) > 1, "SIGNALK_SYSTEM_ID is empty: set it to your MMSI in secrets.h");
 const char runTimeTopic[] = "/vessels/self/propulsion/main/runTime"; // MQTT topic for engine hours
 const char coolantTemperatureTopic[] = "/vessels/self/propulsion/main/coolantTemperature"; // MQTT topic for coolant temperature
 const char alternatorVoltageTopic[] = "/vessels/self/propulsion/main/alternatorVoltage"; // MQTT topic for alternator voltage
