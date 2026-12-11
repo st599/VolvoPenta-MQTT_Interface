@@ -98,7 +98,7 @@ from the broker, as the bridge publishes it when it connects:
 mosquitto_sub -h 192.168.0.1 -v -t 'N/signalk/+/system/Serial'
 ```
 
-Set `signalkSystemId` in the sketch to that value.
+Set `SIGNALK_SYSTEM_ID` in `secrets.h` to that value.
 
 ---
 
@@ -253,21 +253,17 @@ that also builds on core 3.x.
 
 ### Configuration
 
-Settings live in two places. Change both for each installation:
+Everything that differs from one vessel to another goes in `secrets.h`, so the
+sketch is the same on every boat:
 
 | File | What you set | Committed? |
 |---|---|---|
-| `secrets.h` | Wi-Fi network and password, MQTT login | No (git-ignored) |
-| `VP-CanBus-MQTT-Interface.ino`, near the top | **MQTT broker address** (`mqtt_broker`), port, Signal K system id, CAN bit rate, debug level | Yes |
-
-The broker address is **not** in `secrets.h`. If the gateway connects to Wi-Fi but
-then reports `Connecting to MQTT broker ... failed`, check `mqtt_broker` in the sketch.
-If you point it at a different broker for testing (for example Mosquitto on a laptop),
-put it back before committing.
+| `secrets.h` | Wi-Fi, MQTT login, **Signal K system id (MMSI)**, MQTT broker address and port, CAN bit rate | No (git-ignored) |
+| `VP-CanBus-MQTT-Interface.ino`, near the top | CAN pins, debug level | Yes |
 
 #### `secrets.h`
 
-Credentials go in `secrets.h`, which is git-ignored so it is never committed.
+`secrets.h` is git-ignored so it is never committed.
 Copy the example and fill it in:
 
 ```sh
@@ -278,8 +274,15 @@ cp secrets.example.h secrets.h
 |---|---|
 | `WIFI_SSID`, `WIFI_PASSWORD` | Wi-Fi network |
 | `MQTT_USER`, `MQTT_PASSWORD` | MQTT login. Leave both `""` if the broker allows anonymous clients. |
+| `SIGNALK_SYSTEM_ID` | **Required.** The bridge's system id, normally your MMSI, e.g. `"123456789"`. See [Signal K side](#signal-k-side-signalk-mqtt-bridge). |
+| `MQTT_BROKER`, `MQTT_PORT` | Optional. MQTT broker IP address or hostname (often the Signal K server), and port. Default `"192.168.0.1"` and `1883`. |
+| `CAN_BITRATE_KBPS` | Optional. CAN bus speed, `250` (default) or `500`. See below. |
 
-The sketch won't compile without `secrets.h`, and says so.
+The sketch won't compile without `secrets.h`, or while `SIGNALK_SYSTEM_ID` is
+missing or empty, and says which.
+
+If you have a `secrets.h` from an earlier version, add `SIGNALK_SYSTEM_ID` to it, and
+`MQTT_BROKER` / `MQTT_PORT` if your broker isn't `192.168.0.1:1883`.
 
 #### Constants in the sketch
 
@@ -288,16 +291,13 @@ Everything else is a constant near the top of `VP-CanBus-MQTT-Interface.ino`, un
 
 | Constant | Meaning |
 |---|---|
-| `mqtt_broker`, `mqtt_port` | MQTT broker IP address or hostname (often the Signal K server), and port. Default `192.168.0.1:1883`. |
-| `signalkSystemId` | The bridge's system id, normally your MMSI. See [Signal K side](#signal-k-side-signalk-mqtt-bridge). |
-| `CAN_BITRATE_KBPS` | CAN bus speed, `250` (default) or `500`. See below. |
 | `CAN_TX_PIN`, `CAN_RX_PIN` | CAN controller pins: GPIO15/16 for the Waveshare board's CAN_1 |
 | `DEBUG` | `1` (default) prints decoded values on Serial, each at most once a second, and every MQTT publish. `0` prints only start-up, connection and error messages. |
 
 ### CAN bit rate
 
 J1939, which Volvo Penta EVC systems use, normally runs at **250 kbit/s**, and
-that is the default (`CAN_BITRATE_KBPS 250`). The upstream MCP2515 sketch was set to
+that is the default. To change it, add `#define CAN_BITRATE_KBPS 500` to `secrets.h`. The upstream MCP2515 sketch was set to
 "500k", but on a module with an 8 MHz crystal that actually ran at 250 kbit/s.
 The setting is printed on Serial at start-up.
 
@@ -347,7 +347,7 @@ with the right name (`git clone <url> VP-CanBus-MQTT-Interface`), or copy
 | `CAN: N frames dropped (queue full)` | `loop()` was held up, usually by a slow MQTT connect. Occasional drops are harmless. |
 | Nothing at all on the Serial Monitor | USB CDC On Boot not enabled, or the wrong port |
 | `WiFi disconnected, reason N` repeating | Wrong SSID or password, or out of range. The board keeps retrying, and restarts the connection every 30 s. |
-| `Connecting to MQTT broker ... failed, state=-2` | Broker address or port wrong, or broker not running. Retries every 5 s. |
+| `Connecting to MQTT broker ... failed, state=-2` | Broker address or port wrong (`MQTT_BROKER`, `MQTT_PORT` in `secrets.h`), or broker not running. Retries every 5 s. |
 | Board reboots with a `task_wdt` message | `loop()` was stuck for more than 10 s. The watchdog restarted it. |
 
 ---
