@@ -1,8 +1,9 @@
 # Volvo Penta CAN bus → MQTT / Signal K gateway
 
-An ESP32 sketch that listens to the J1939 data on a Volvo Penta engine
+An ESP32-S3 sketch that listens to the J1939 data on a Volvo Penta engine
 CAN bus (EVC / MDI) and publishes engine data over Wi-Fi to an MQTT broker,
 so a Signal K server (or anything else that can read MQTT) can use it.
+It is built for the **Waveshare ESP32-S3-CAN-2CH** board.
 
 The interface runs in **listen-only** mode: it never transmits on the engine bus.
 
@@ -13,8 +14,8 @@ NMEA 2000 output for MQTT over Wi-Fi. Buhhe's original hardware notes are in
 [20211215 J1939-N2K.pdf](20211215%20J1939-N2K.pdf).
 
 > **Status: experimental.** See [AUDIT.md](AUDIT.md) and the
-> [issue tracker](https://github.com/st599/VolvoPenta-MQTT_Interface/issues) for known
-> defects. The sketch does not yet connect to the MQTT broker (#2).
+> [issue tracker](https://github.com/st599/VolvoPenta-MQTT_Interface/issues) for open
+> questions. It has not yet been tested on the boat with the Waveshare board.
 
 > **Disclaimer:** these wiring details come from one boat. Check every pin
 > on your own engine harness with a meter before you connect anything. You are
@@ -103,58 +104,85 @@ Set `signalkSystemId` in the sketch to that value.
 
 ## Hardware
 
-### Recommended: ESP32 with a built-in CAN controller
+### Board: Waveshare ESP32-S3-CAN-2CH
 
-Every current ESP32 (ESP32, S2, S3, C3, C6) has a built-in CAN 2.0B controller,
-which Espressif calls **TWAI**. With TWAI, the only extra part you need is a
-3.3 V CAN transceiver. That means fewer parts, no 5 V logic on the ESP32's pins,
-and no SPI wiring.
+The gateway runs on the
+[Waveshare ESP32-S3-CAN-2CH](https://docs.waveshare.com/ESP32-S3-CAN-2CH)
+(the **-U** version has an external antenna, which helps if the board sits in a
+metal box or the engine space). Everything the gateway needs is on the board:
 
-| Part | Suggested |
+| On the board | What it does here |
 |---|---|
-| Microcontroller | **ESP32-S3** dev board (e.g. ESP32-S3-DevKitC-1). A classic ESP32-WROOM-32 DevKit also works. |
-| CAN transceiver | **SN65HVD230** (or SN65HVD231/232): 3.3 V, connects directly to the TWAI TX/RX pins |
-| Power | Automotive-rated buck converter, 9–36 V in → 5 V out, with reverse-polarity and transient protection |
-| All-in-one option | A board that combines an ESP32-S3, a CAN transceiver and a wide-input (about 7–36 V) supply, such as the Waveshare ESP32-S3-RS485-CAN. Check the input range in the datasheet before you buy. |
+| ESP32-S3R8, 16 MB flash, 8 MB PSRAM | Runs the sketch, Wi-Fi to the MQTT broker |
+| **CAN_1** terminal: ESP32-S3 built-in CAN controller (TWAI) on GPIO15 (TX) / GPIO16 (RX), behind a digital isolator and transceiver | **Used.** Connects to the engine bus, listen-only. |
+| **CAN_2** terminal: XL2515 SPI CAN controller (16 MHz crystal) on GPIO17/18/21/41/42 | Not used. Kept free for a second, separate bus (see issue #15). |
+| 7–36 V DC screw terminal, TVS and surge protection | Powers the board from the boat's 12 V supply |
+| Isolated supply for the CAN side (`SGND`) | Keeps the engine bus galvanically separate from the board's logic |
+| USB Type-C (native USB) | Flashing and the Serial log |
+| PCF85063 RTC, 20-pin header | Not used |
+
+Because the CAN controller is inside the ESP32-S3 and the transceiver runs from
+the isolated supply, there is no 5 V logic on the ESP32's pins, no SPI wiring and
+no crystal setting to get right.
+
+> **Why a transceiver when the gateway only listens?** The CAN controller works
+> with logic-level TX/RX signals. The transceiver converts the differential
+> CAN-H/CAN-L bus into the logic-level RX signal, so it's needed to *receive* as
+> well as to send. Listen-only mode stops the controller driving TX or sending
+> ACKs, so the gateway is invisible on the bus.
+
+**Termination:** each CAN channel has a 120 Ω terminator (`R23` for CAN_1) that is
+**off by default** and switched in with a jumper cap. The engine bus is already
+terminated, so **leave the CAN_1 jumper off**.
+
+### Other ESP32 boards
+
+Any ESP32 with a 3.3 V CAN transceiver (e.g. SN65HVD230) on two free GPIOs will
+work: change `CAN_TX_PIN` and `CAN_RX_PIN` in the sketch, and power it through an
+automotive-rated 9–36 V → 5 V buck converter. The earlier MCP2515 version of the
+sketch is in the git history before the TWAI change.
 
 See [AUDIT.md § Platform recommendation](AUDIT.md#platform-recommendation) for the reasoning.
-
-> **Why a transceiver when the gateway only listens?** The CAN controller (TWAI or
-> MCP2515) works with logic-level TX/RX signals. The transceiver converts the
-> differential CAN-H/CAN-L bus into the logic-level RX signal, so it's needed to
-> *receive* as well as to send. Listen-only mode just stops the controller driving TX.
-> Unlike Buhhe's N2K version, there is no second transceiver: the output goes over Wi-Fi.
-
-### Current sketch: ESP32 + MCP2515 module
-
-The sketch as written uses an external MCP2515 SPI CAN controller (the common
-blue "MCP2515 + TJA1050" module):
-
-| MCP2515 module | ESP32 GPIO |
-|---|---|
-| CS | 5 |
-| INT | 17 |
-| SCK | 18 |
-| SI (MOSI) | 23 |
-| SO (MISO) | 19 |
-| VCC | see warning below |
-| GND | GND |
-
-> **Warning:** the TJA1050 on these modules needs 5 V. If the MCP2515 also runs at 5 V,
-> its SO and INT outputs drive 5 V into the ESP32's 3.3 V-only inputs, which can
-> damage the ESP32. Power the MCP2515 from 3.3 V and the TJA1050 from 5 V (this
-> needs a board modification), or use the TWAI option above.
-
-Also check the crystal on your module (the silver can marked `8.000` or `16.000`).
-Many are **8 MHz**, but the sketch is set for 16 MHz. See [CAN bit rate and crystal](#can-bit-rate-and-crystal).
 
 ---
 
 ## Wiring to the engine
 
 The engine data comes from the 6-pin **Deutsch DT** connector between the
-engine harness and the tachometer/display. Make a Y-cable (one male and one
-female DT06/DT04 6-pin plug) so the interface sits in parallel with the gauge.
+engine harness and the tachometer/display (on an MDI engine). The gateway taps
+into it in parallel with the gauge, so the gauge keeps working.
+
+### Splitter
+
+The simplest tap is a ready-made **6-pin Deutsch 3-way splitter**: one male
+(DT04-6P) and two female (DT06-6S) connectors with every pin wired straight
+through. Unplug the harness from the tachometer and put the splitter in between;
+the spare female connector is the tap.
+
+For the lead from the tap to the board you need a **DT04-6P male plug** (with
+wedgelock and pins, or a ready-made pigtail) and about 1 m of twisted pair plus
+two power wires.
+
+Because the splitter wires every pin straight through, the pins at the tap are
+the **engine harness pins** below: CAN is on **2 and 5**. (This differs from
+the Yacht Devices gateway convention of CAN on 1 and 3, which the home-made
+Y-cable further down converts to.)
+
+Check with a meter before connecting: continuity on each pin through all three
+connectors and no pin shorted to its neighbours.
+
+### Tap to the Waveshare board
+
+| Deutsch pin at the tap | Function | Waveshare terminal |
+|---|---|---|
+| 5 | CAN High | CAN_1 **H** |
+| 2 | CAN Low | CAN_1 **L** |
+| 6 | Supply (+) | Power **+** (7–36 V), through a 1 A inline fuse |
+| 4 | GND (−) | Power **−** |
+| 1, 3 | not used | — |
+
+Keep the lead from the splitter to the board short (under 1 m), and twist the
+CAN H/L pair.
 
 ### Deutsch 6-pin pinout (as found on the original boat)
 
@@ -167,12 +195,18 @@ female DT06/DT04 6-pin plug) so the interface sits in parallel with the gauge.
 | 5 | CAN High |
 | 6 | Supply (+) |
 
-> **Measure pin 6 before you rely on it.** Buhhe's PDF labels it "+5 V" in one
-> place and says it needs a 12 V → 5 V step-down in another. On a 12 V boat,
-> expect up to about 14.4 V while charging, plus transients. Always feed the ESP32
-> through a proper buck converter.
+> **Measure pin 6 before you rely on it** (issue #9). Buhhe's PDF labels it "+5 V"
+> in one place and says it needs a 12 V → 5 V step-down in another. The Waveshare
+> board needs **at least 7 V**: battery voltage (12–14.4 V) is fine, but if pin 6
+> turns out to be 5 V the board won't start. Then take the supply from a fused,
+> ignition-switched 12 V feed instead and use only pins 2, 4 and 5 from the splitter.
 
-### Y-cable colour codes (as built on the original boat)
+### Alternative: home-made Y-cable (as built on the original boat)
+
+The original boat used a home-made Y-cable instead of a splitter. Its interface
+end follows the Yacht Devices gateway pinout, so it **moves the CAN pins**: CAN Low
+from pin 2 to pin 1 and CAN High from pin 5 to pin 3. If you use one, wire the
+board to pins **3 (H), 1 (L), 6 (+) and 4 (−)** of its single-wire end.
 
 **Twin-wire side** (the end that carries both the harness and the gauge leg):
 
@@ -197,7 +231,9 @@ female DT06/DT04 6-pin plug) so the interface sits in parallel with the gauge.
 | 6 | red | Supply + |
 
 The engine bus is already terminated. **Do not add a 120 Ω terminator** on the
-interface side; remove or disable the one fitted to your transceiver module.
+interface side: leave the CAN_1 termination jumper off.
+To check, measure between pins 2 and 5 at the tap with the power off: about
+60 Ω means both ends of the bus are terminated.
 
 ---
 
@@ -207,11 +243,13 @@ interface side; remove or disable the one fitted to your transceiver module.
 
 | Library | Source |
 |---|---|
-| ESP32 Arduino core | Boards Manager → *esp32* by Espressif |
-| MCP_CAN | [coryjfowler/MCP_CAN_lib](https://github.com/coryjfowler/MCP_CAN_lib) |
+| ESP32 Arduino core | Boards Manager → *esp32* by Espressif, 3.x or 4.x |
 | PubSubClient | Library Manager → *PubSubClient* by Nick O'Leary |
 
-`SPI` and `WiFi` are part of the ESP32 core.
+`WiFi` and the TWAI (CAN) driver are part of the ESP32 core; no CAN library is
+needed. Core 4.x prints `warning: The legacy TWAI driver is deprecated` when it
+compiles the sketch. That is expected: the legacy driver still works and is the one
+that also builds on core 3.x.
 
 ### Configuration
 
@@ -235,39 +273,55 @@ Everything else is a constant at the top of `VP-CanBus-MQTT-Interface.ino`:
 |---|---|
 | `mqtt_broker`, `mqtt_port` | MQTT broker (often the Signal K server) |
 | `signalkSystemId` | The bridge's system id, normally your MMSI. See [Signal K side](#signal-k-side-signalk-mqtt-bridge). |
-| `CAN_BITRATE`, `MCP_CRYSTAL` | Bus speed and MCP2515 crystal. See below. |
+| `CAN_BITRATE_KBPS` | CAN bus speed, `250` (default) or `500`. See below. |
+| `CAN_TX_PIN`, `CAN_RX_PIN` | CAN controller pins: GPIO15/16 for the Waveshare board's CAN_1 |
 | `DEBUG` | `1` (default) prints decoded values on Serial, each at most once a second, and every MQTT publish. `0` prints only start-up, connection and error messages. |
 
-### CAN bit rate and crystal
+### CAN bit rate
 
-J1939, which Volvo Penta EVC systems use, normally runs at **250 kbit/s**. The
-sketch currently uses `CAN_500KBPS` with `MCP_16MHZ`, inherited from the upstream
-project. On a module with an **8 MHz** crystal that setting actually runs at
-250 kbit/s, which is probably why it works there.
+J1939, which Volvo Penta EVC systems use, normally runs at **250 kbit/s**, and
+that is the default (`CAN_BITRATE_KBPS 250`). The upstream MCP2515 sketch was set to
+"500k", but on a module with an 8 MHz crystal that actually ran at 250 kbit/s.
+The setting is printed on Serial at start-up.
 
-| Crystal on your module | Set |
-|---|---|
-| 16 MHz | `CAN_BITRATE CAN_250KBPS`, `MCP_CRYSTAL MCP_16MHZ` |
-| 8 MHz | `CAN_BITRATE CAN_250KBPS`, `MCP_CRYSTAL MCP_8MHZ` |
-
-Update the `*_NAME` strings to match. Both settings are printed on Serial at
-start-up. To confirm the real bus speed, measure one bit with a scope or CAN
-analyser: **4 µs = 250 kbit/s**, 2 µs = 500 kbit/s. This is tracked in issue #5.
+If nothing decodes with the ignition on, and the log shows `CAN: ... bus errors`,
+try `500`. To be certain, measure one bit with a scope or CAN analyser:
+**4 µs = 250 kbit/s**, 2 µs = 500 kbit/s. This is tracked in issue #5.
 
 ### Build and flash
 
-1. Install the libraries above.
-2. Select your board (e.g. *ESP32 Dev Module*) and port.
-3. Upload, then open the Serial Monitor at **115200 baud**.
-4. You should see Wi-Fi connect, then `MCP2515 Initialized Successfully`,
-   then decoded values once the engine ignition is on.
+1. Install the ESP32 core and PubSubClient (above), and create `secrets.h`.
+2. Board settings (Tools menu):
+
+   | Setting | Value |
+   |---|---|
+   | Board | **ESP32S3 Dev Module** |
+   | Flash Size | 16MB (128Mb) |
+   | PSRAM | OPI PSRAM |
+   | USB CDC On Boot | **Enabled** (so the Serial log appears on the USB-C port) |
+   | Partition Scheme | 16M Flash (3MB APP/9.9MB FATFS), or any 16 MB scheme |
+
+3. Connect the USB-C port and upload. If the port doesn't appear, hold **BOOT**,
+   press **RESET**, release BOOT, then upload again (and press RESET afterwards).
+4. Open the Serial Monitor at **115200 baud**. You should see Wi-Fi connect, then
+   `CAN (TWAI) started`, then decoded values once the engine ignition is on.
+
+From the command line:
+
+```sh
+arduino-cli compile --upload -p /dev/ttyACM0 \
+  --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=cdc,PartitionScheme=app3M_fat9M_16MB" .
+```
 
 ### Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| `Error Initializing MCP2515, restarting in 5 s...` in a loop | SPI wiring, power, or wrong crystal setting. The board restarts every 5 s until the MCP2515 answers. |
-| Initialises but prints nothing | Wrong bit rate (try 250 kbit/s), CAN H/L swapped, or ignition off |
+| `Error starting CAN (TWAI), restarting in 5 s...` in a loop | Wrong board selected, or `CAN_TX_PIN`/`CAN_RX_PIN` changed to pins that don't exist |
+| `CAN (TWAI) started` but no decoded values | Ignition off, wires on CAN_2 instead of CAN_1, or CAN H/L swapped |
+| `CAN: N bus errors since start-up` | Wrong bit rate (try the other of 250/500), CAN H/L swapped, or a noisy stub |
+| `CAN: N frames dropped (queue full)` | `loop()` was held up, usually by a slow MQTT connect. Occasional drops are harmless. |
+| Nothing at all on the Serial Monitor | USB CDC On Boot not enabled, or the wrong port |
 | `WiFi disconnected, reason N` repeating | Wrong SSID or password, or out of range. The board keeps retrying, and restarts the connection every 30 s. |
 | `Connecting to MQTT broker ... failed, state=-2` | Broker address or port wrong, or broker not running. Retries every 5 s. |
 | Board reboots with a `task_wdt` message | `loop()` was stuck for more than 10 s. The watchdog restarted it. |

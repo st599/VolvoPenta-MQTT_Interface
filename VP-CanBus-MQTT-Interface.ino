@@ -7,7 +7,8 @@
 //   Author          :   Simon Thompson
 //   Copyright       :   Simon Thompson 2026
 //                   :   Buhhe 2021
-//   Dependencies    :   Arduino IDE, ESP32 board support, MCP_CAN library, SPI library, WiFi library, PubSubClient library
+//   Hardware        :   Waveshare ESP32-S3-CAN-2CH (CAN_1 terminal = ESP32-S3 built-in TWAI controller)
+//   Dependencies    :   Arduino IDE, ESP32 board support (esp32 by Espressif, 3.x or 4.x), PubSubClient library
 //   License         :   GNU Lesser General Public License v2.1 or later
 //   Repository      :   https://github.com/st599/VolvoPenta-MQTT_Interface 
 //   Based on        :   This code is based on the work of Buhhe and has been modified to 
@@ -34,8 +35,7 @@
 //   SYSTEM IMPORTS
 //
 #include <Arduino.h>
-#include <mcp_can.h>
-#include <SPI.h>
+#include "driver/twai.h"         // ESP32 built-in CAN controller (TWAI). Core 4.x warns that it is deprecated; it still works.
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <esp_task_wdt.h>
@@ -67,17 +67,13 @@ const unsigned long wifiRetryIntervalMs = 30000; // Restart the Wi-Fi connection
 const uint32_t watchdogTimeoutMs = 10000;        // Reboot if loop() stops running for this long
 
 
-// CAN bus speed and MCP2515 crystal. Set MCP_CRYSTAL to the marking on the module's crystal.
-// J1939 (Volvo Penta EVC) normally runs at 250 kbit/s. An 8 MHz module set to
-// "16 MHz / 500k" actually runs at 250k, so these values may already give 250k on the bus.
-// See issue #5 and the README before changing them.
-#define CAN_BITRATE      CAN_500KBPS   // CAN_250KBPS or CAN_500KBPS
-#define CAN_BITRATE_NAME "500 kbit/s"
-#define MCP_CRYSTAL      MCP_16MHZ     // MCP_8MHZ or MCP_16MHZ
-#define MCP_CRYSTAL_NAME "16 MHz"
-
-constexpr uint8_t CAN0_INT = 17;  // MCP2515 INT pin
-MCP_CAN CAN0(5);                  // MCP2515 CS pin
+// CAN bus: the CAN_1 terminal of the Waveshare ESP32-S3-CAN-2CH, which is wired
+// (through a digital isolator and transceiver) to the ESP32-S3's TWAI controller.
+// J1939 (Volvo Penta EVC) normally runs at 250 kbit/s. See issue #5 and the README.
+#define CAN_BITRATE_KBPS 250              // 250 or 500
+constexpr gpio_num_t CAN_TX_PIN = GPIO_NUM_15;  // Never driven: the controller runs listen-only
+constexpr gpio_num_t CAN_RX_PIN = GPIO_NUM_16;
+constexpr uint8_t canMaxFramesPerLoop = 32;     // Frames handled per loop() before servicing MQTT again
 
 // Serial debug output: 1 prints decoded values (each at most once a second) and
 // every MQTT publish; 0 prints only start-up, connection and error messages.
@@ -283,6 +279,118 @@ void publishEngineValues() {
   }
 }
 
+// Start the TWAI controller in listen-only mode: it never transmits or ACKs,
+// so it can't disturb the engine bus. Restarts the board if the driver won't start.
+void setupCan() {
+  twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
+  g.rx_queue_len = 64;            // Room for bursts while loop() is busy with Wi-Fi or MQTT
+  g.tx_queue_len = 0;             // Never transmits
+#if CAN_BITRATE_KBPS == 250
+  twai_timing_config_t t = TWAI_TIMING_CONFIG_250KBITS();
+#elif CAN_BITRATE_KBPS == 500
+  twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
+#else
+#error "CAN_BITRATE_KBPS must be 250 or 500"
+#endif
+  twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+
+  Serial.printf("CAN config: %d kbit/s, listen-only, TX GPIO %d, RX GPIO %d\n",
+                CAN_BITRATE_KBPS, (int)CAN_TX_PIN, (int)CAN_RX_PIN);
+  if (twai_driver_install(&g, &t, &f) == ESP_OK && twai_start() == ESP_OK) {
+    Serial.println("CAN (TWAI) started");
+    return;
+  }
+  Serial.println("Error starting CAN (TWAI), restarting in 5 s...");
+  delay(5000);
+  ESP.restart();
+}
+
+// J1939 29-bit identifier -> PGN. PDU1 messages (PF < 240) carry a destination
+// address in the PS byte, which is not part of the PGN.
+uint32_t j1939Pgn(uint32_t id) {
+  uint32_t pgn = (id >> 8) & 0x3FFFF;   // EDP, DP, PF, PS
+  uint8_t pf = (pgn >> 8) & 0xFF;
+  if (pf < 240) pgn &= 0x3FF00;
+  return pgn;
+}
+
+// Decode one CAN frame into engine.
+void handleFrame(const twai_message_t &m) {
+  if (!m.extd || m.rtr) return;           // J1939 uses 29-bit data frames only
+  if (m.data_length_code < 8) return;     // All the PGNs below are 8-byte frames
+  const uint8_t *Data = m.data;
+  uint32_t now = millis();
+
+  switch (j1939Pgn(m.identifier))
+  {
+    case 61444: {
+                uint16_t raw = Data[3] | Data[4] << 8;                      // SPN 190 Engine Speed, 0.125 rpm/bit
+                if (!valid16(raw)) break;
+                engine.rpmHz = raw / 8.0 * rpmToHz;                         // get revolutions, convert RPM to Hz
+                engine.lastRpmMs = now;
+                debugPrintfEvery(1000, "Revolutions (Hz): %.3f\n", engine.rpmHz);
+                break;
+                }
+    case 65253: {
+                // SPN 247 Total Engine Hours: 4 bytes, little-endian, 0.05 h/bit.
+                uint32_t raw = (uint32_t)Data[0]       | (uint32_t)Data[1] << 8 |
+                               (uint32_t)Data[2] << 16 | (uint32_t)Data[3] << 24;
+                if (!valid32(raw)) break;
+                double engineHours = raw * 0.05;                            // get engine hours
+                engine.runTimeS = engineHours * hoursToSeconds;             // convert engine hours to seconds
+                engine.lastHoursMs = now;
+                debugPrintfEvery(1000, "Engine Hours: %.2f\n", engineHours);
+                break;
+                }
+    case 65262: if (!valid8(Data[0])) break;                                // SPN 110 Coolant Temperature, 1 degC/bit, -40 offset
+                engine.coolantK = Data[0] - 40 + celsiusToKelvin;           // get coolant temperature
+                engine.lastCoolantMs = now;
+                debugPrintfEvery(1000, "Coolant Temperature: %.2f\n", engine.coolantK);
+                break;
+    case 65271: {
+                // VEP1 holds three voltages, each 2 bytes at 0.05 V/bit:
+                //   bytes 3-4 SPN 167 charging system (alternator) potential  <- published
+                //   bytes 5-6 SPN 168 battery potential / power input         (logged only)
+                //   bytes 7-8 SPN 158 keyswitch battery potential             (logged only)
+                // Not every MDI fills in all three; invalid ones are logged as n/a.
+                uint16_t rawAlt = Data[2] | Data[3] << 8;
+#if DEBUG
+                uint16_t rawBat = Data[4] | Data[5] << 8;
+                uint16_t rawKey = Data[6] | Data[7] << 8;
+                char alt[8], bat[8], key[8];
+                formatVolts(alt, sizeof(alt), rawAlt);
+                formatVolts(bat, sizeof(bat), rawBat);
+                formatVolts(key, sizeof(key), rawKey);
+                debugPrintfEvery(1000, "Voltages: alternator %s  battery %s  keyswitch %s\n", alt, bat, key);
+#endif
+                if (!valid16(rawAlt)) break;
+                engine.alternatorV = rawAlt / 20.0;                         // get alternator voltage
+                engine.lastAltMs = now;
+                break;
+                }
+  }
+}
+
+// Log CAN controller problems: frames lost because the receive queue was full,
+// and bus errors (often a wrong bit rate or swapped CAN H/L). Checked every 10 s.
+void canHealthCheck() {
+  static uint32_t lastCheckMs = 0, lastMissed = 0, lastOverrun = 0, lastBusErr = 0;
+  uint32_t now = millis();
+  if (now - lastCheckMs < 10000) return;
+  lastCheckMs = now;
+  twai_status_info_t st;
+  if (twai_get_status_info(&st) != ESP_OK) return;
+  if (st.rx_missed_count != lastMissed || st.rx_overrun_count != lastOverrun)
+    Serial.printf("CAN: %lu frames dropped (queue full), %lu overruns, since start-up\n",
+                  (unsigned long)st.rx_missed_count, (unsigned long)st.rx_overrun_count);
+  if (st.bus_error_count != lastBusErr)
+    Serial.printf("CAN: %lu bus errors since start-up - check bit rate and CAN H/L wiring\n",
+                  (unsigned long)st.bus_error_count);
+  lastMissed = st.rx_missed_count;
+  lastOverrun = st.rx_overrun_count;
+  lastBusErr = st.bus_error_count;
+}
+
 void setup() {
   // Initialize serial communication, WiFi connection, and CAN bus
   Serial.begin(115200);
@@ -291,19 +399,7 @@ void setup() {
   // Start connecting to WiFi (doesn't wait)
   setup_wifi();
 
-  //  Initialize CAN bus
-  Serial.printf("CAN config: %s, MCP2515 crystal %s\n", CAN_BITRATE_NAME, MCP_CRYSTAL_NAME);
-  if(CAN0.begin(MCP_ANY, CAN_BITRATE, MCP_CRYSTAL) == CAN_OK) // Initialize MCP2515 with the masks and filters disabled.
-    Serial.println("MCP2515 Initialized Successfully");
-  else
-  {
-    Serial.println("Error Initializing MCP2515, restarting in 5 s...");
-    delay(5000);
-    ESP.restart();
-  }
-
-  CAN0.setMode(MCP_LISTENONLY);   // Set operation mode to listen only. We don't want to write anything to the VP CAN-Bus
-  pinMode(CAN0_INT, INPUT);       // Configuring pin for INT input
+  setupCan();                     // Start the CAN controller (listen-only)
 
   // Initialize MQTT client
   uint8_t mac[6];
@@ -320,74 +416,18 @@ void setup() {
 //
 //   MAIN LOOP: read CAN messages and process them
 //
-void loop() 
+void loop()
 {
-  long unsigned int PGN;
-  unsigned char len = 0;
-  unsigned char Data[16];
-
   esp_task_wdt_reset();           // Tell the watchdog loop() is still running
   wifiKeepAlive();                // Restart Wi-Fi if it has been down too long
   mqttEnsureConnected();          // (Re)connect to the broker if needed, without blocking
   client.loop();                  // Service the MQTT connection (keep-alives, incoming packets)
 
-  if(!digitalRead(CAN0_INT))                  // If CAN0_INT pin is low, read receive buffer
-  {
-    if (CAN0.readMsgBuf(&PGN, &len, Data) != CAN_OK)   // Read data: len = data length, buf = data byte(s)
-      PGN = 0;                                // No frame after all: match no case below
-    else
-      PGN = (PGN>>8)&0xFFFF;                  // get the PGN
-    uint32_t now = millis();
-
-    switch(PGN)
-    {
-      case 61444: {
-                  uint16_t raw = Data[3] | Data[4] << 8;                      // SPN 190 Engine Speed, 0.125 rpm/bit
-                  if (!valid16(raw)) break;
-                  engine.rpmHz = raw / 8.0 * rpmToHz;                         // get revolutions, convert RPM to Hz
-                  engine.lastRpmMs = now;
-                  debugPrintfEvery(1000, "Revolutions (Hz): %.3f\n", engine.rpmHz);
-                  break;
-                  }
-      case 65253: {
-                  // SPN 247 Total Engine Hours: 4 bytes, little-endian, 0.05 h/bit.
-                  uint32_t raw = (uint32_t)Data[0]       | (uint32_t)Data[1] << 8 |
-                                 (uint32_t)Data[2] << 16 | (uint32_t)Data[3] << 24;
-                  if (!valid32(raw)) break;
-                  double engineHours = raw * 0.05;                            // get engine hours
-                  engine.runTimeS = engineHours * hoursToSeconds;             // convert engine hours to seconds
-                  engine.lastHoursMs = now;
-                  debugPrintfEvery(1000, "Engine Hours: %.2f\n", engineHours);
-                  break;
-                  }
-      case 65262: if (!valid8(Data[0])) break;                                // SPN 110 Coolant Temperature, 1 degC/bit, -40 offset
-                  engine.coolantK = Data[0] - 40 + celsiusToKelvin;           // get coolant temperature
-                  engine.lastCoolantMs = now;
-                  debugPrintfEvery(1000, "Coolant Temperature: %.2f\n", engine.coolantK);
-                  break;
-      case 65271: {
-                  // VEP1 holds three voltages, each 2 bytes at 0.05 V/bit:
-                  //   bytes 3-4 SPN 167 charging system (alternator) potential  <- published
-                  //   bytes 5-6 SPN 168 battery potential / power input         (logged only)
-                  //   bytes 7-8 SPN 158 keyswitch battery potential             (logged only)
-                  // Not every MDI fills in all three; invalid ones are logged as n/a.
-                  uint16_t rawAlt = Data[2] | Data[3] << 8;
-#if DEBUG
-                  uint16_t rawBat = Data[4] | Data[5] << 8;
-                  uint16_t rawKey = Data[6] | Data[7] << 8;
-                  char alt[8], bat[8], key[8];
-                  formatVolts(alt, sizeof(alt), rawAlt);
-                  formatVolts(bat, sizeof(bat), rawBat);
-                  formatVolts(key, sizeof(key), rawKey);
-                  debugPrintfEvery(1000, "Voltages: alternator %s  battery %s  keyswitch %s\n", alt, bat, key);
-#endif
-                  if (!valid16(rawAlt)) break;
-                  engine.alternatorV = rawAlt / 20.0;                         // get alternator voltage
-                  engine.lastAltMs = now;
-                  break;
-                  }
-    }
-  }
+  // Drain the receive queue without waiting (at most canMaxFramesPerLoop frames per pass).
+  twai_message_t m;
+  for (uint8_t i = 0; i < canMaxFramesPerLoop && twai_receive(&m, 0) == ESP_OK; i++)
+    handleFrame(m);
+  canHealthCheck();
 
   publishEngineValues();          // Publish each fresh value at its own rate
-} 
+}
