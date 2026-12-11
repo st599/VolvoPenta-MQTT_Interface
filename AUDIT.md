@@ -133,6 +133,9 @@ If you want to retain anything, engine hours is the only sensible candidate.
 
 ## Platform recommendation
 
+> **Adopted (#10):** the sketch now uses TWAI on a Waveshare ESP32-S3-CAN-2CH
+> (CAN_1 terminal, GPIO15/16). The notes below are the original reasoning.
+
 **Use an ESP32-S3 (or classic ESP32) with its built-in TWAI CAN controller and an
 SN65HVD230 3.3 V transceiver, powered by an automotive-rated 9–36 V → 5 V buck converter.**
 
