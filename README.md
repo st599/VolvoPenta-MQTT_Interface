@@ -149,19 +149,39 @@ See [AUDIT.md § Platform recommendation](AUDIT.md#platform-recommendation) for 
 ## Wiring to the engine
 
 The engine data comes from the 6-pin **Deutsch DT** connector between the
-engine harness and the tachometer/display. Make a Y-cable (one male and one
-female DT06/DT04 6-pin plug) so the interface sits in parallel with the gauge.
+engine harness and the tachometer/display (on an MDI engine). The gateway taps
+into it in parallel with the gauge, so the gauge keeps working.
 
-### Y-cable to the Waveshare board
+### Splitter
 
-| Deutsch pin | Function | Waveshare terminal |
+The simplest tap is a ready-made **6-pin Deutsch 3-way splitter**: one male
+(DT04-6P) and two female (DT06-6S) connectors with every pin wired straight
+through. Unplug the harness from the tachometer and put the splitter in between;
+the spare female connector is the tap.
+
+For the lead from the tap to the board you need a **DT04-6P male plug** (with
+wedgelock and pins, or a ready-made pigtail) and about 1 m of twisted pair plus
+two power wires.
+
+Because the splitter wires every pin straight through, the pins at the tap are
+the **engine harness pins** below: CAN is on **2 and 5**. (This differs from
+the Yacht Devices gateway convention of CAN on 1 and 3, which the home-made
+Y-cable further down converts to.)
+
+Check with a meter before connecting: continuity on each pin through all three
+connectors and no pin shorted to its neighbours.
+
+### Tap to the Waveshare board
+
+| Deutsch pin at the tap | Function | Waveshare terminal |
 |---|---|---|
 | 5 | CAN High | CAN_1 **H** |
 | 2 | CAN Low | CAN_1 **L** |
 | 6 | Supply (+) | Power **+** (7–36 V), through a 1 A inline fuse |
 | 4 | GND (−) | Power **−** |
+| 1, 3 | not used | — |
 
-Keep the stub from the Y-cable to the board short (under 1 m), and twist the
+Keep the lead from the splitter to the board short (under 1 m), and twist the
 CAN H/L pair.
 
 ### Deutsch 6-pin pinout (as found on the original boat)
@@ -179,9 +199,14 @@ CAN H/L pair.
 > in one place and says it needs a 12 V → 5 V step-down in another. The Waveshare
 > board needs **at least 7 V**: battery voltage (12–14.4 V) is fine, but if pin 6
 > turns out to be 5 V the board won't start. Then take the supply from a fused,
-> ignition-switched 12 V feed instead and use only pins 2, 4 and 5 from the Y-cable.
+> ignition-switched 12 V feed instead and use only pins 2, 4 and 5 from the splitter.
 
-### Y-cable colour codes (as built on the original boat)
+### Alternative: home-made Y-cable (as built on the original boat)
+
+The original boat used a home-made Y-cable instead of a splitter. Its interface
+end follows the Yacht Devices gateway pinout, so it **moves the CAN pins**: CAN Low
+from pin 2 to pin 1 and CAN High from pin 5 to pin 3. If you use one, wire the
+board to pins **3 (H), 1 (L), 6 (+) and 4 (−)** of its single-wire end.
 
 **Twin-wire side** (the end that carries both the harness and the gauge leg):
 
@@ -207,6 +232,8 @@ CAN H/L pair.
 
 The engine bus is already terminated. **Do not add a 120 Ω terminator** on the
 interface side: leave the CAN_1 termination jumper off.
+To check, measure between pins 2 and 5 at the tap with the power off: about
+60 Ω means both ends of the bus are terminated.
 
 ---
 
