@@ -253,6 +253,20 @@ that also builds on core 3.x.
 
 ### Configuration
 
+Settings live in two places. Change both for each installation:
+
+| File | What you set | Committed? |
+|---|---|---|
+| `secrets.h` | Wi-Fi network and password, MQTT login | No (git-ignored) |
+| `VP-CanBus-MQTT-Interface.ino`, near the top | **MQTT broker address** (`mqtt_broker`), port, Signal K system id, CAN bit rate, debug level | Yes |
+
+The broker address is **not** in `secrets.h`. If the gateway connects to Wi-Fi but
+then reports `Connecting to MQTT broker ... failed`, check `mqtt_broker` in the sketch.
+If you point it at a different broker for testing (for example Mosquitto on a laptop),
+put it back before committing.
+
+#### `secrets.h`
+
 Credentials go in `secrets.h`, which is git-ignored so it is never committed.
 Copy the example and fill it in:
 
@@ -267,11 +281,14 @@ cp secrets.example.h secrets.h
 
 The sketch won't compile without `secrets.h`, and says so.
 
-Everything else is a constant at the top of `VP-CanBus-MQTT-Interface.ino`:
+#### Constants in the sketch
+
+Everything else is a constant near the top of `VP-CanBus-MQTT-Interface.ino`, under
+`GLOBAL CONSTANTS`:
 
 | Constant | Meaning |
 |---|---|
-| `mqtt_broker`, `mqtt_port` | MQTT broker (often the Signal K server) |
+| `mqtt_broker`, `mqtt_port` | MQTT broker IP address or hostname (often the Signal K server), and port. Default `192.168.0.1:1883`. |
 | `signalkSystemId` | The bridge's system id, normally your MMSI. See [Signal K side](#signal-k-side-signalk-mqtt-bridge). |
 | `CAN_BITRATE_KBPS` | CAN bus speed, `250` (default) or `500`. See below. |
 | `CAN_TX_PIN`, `CAN_RX_PIN` | CAN controller pins: GPIO15/16 for the Waveshare board's CAN_1 |
@@ -312,6 +329,13 @@ From the command line:
 arduino-cli compile --upload -p /dev/ttyACM0 \
   --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=cdc,PartitionScheme=app3M_fat9M_16MB" .
 ```
+
+Arduino requires the sketch folder to have the same name as the `.ino` file. A
+`git clone` of this repository makes a folder called `VolvoPenta-MQTT_Interface`, and
+then compiling fails with `main file missing from sketch`. Either clone into a folder
+with the right name (`git clone <url> VP-CanBus-MQTT-Interface`), or copy
+`VP-CanBus-MQTT-Interface.ino` and `secrets.h` into a folder called
+`VP-CanBus-MQTT-Interface` and compile that.
 
 ### Troubleshooting
 
